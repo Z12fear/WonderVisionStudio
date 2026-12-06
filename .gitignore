@@ -17,3 +17,6 @@ WonderVisionStudio_Export.zip
 Makefile
 Makefile.*
 .qmake.stash
+build_mjolnir_config/
+MjolnirVisionStudio_Export/
+MjolnirVisionStudio_Export.zip

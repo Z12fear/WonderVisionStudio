@@ -10,7 +10,6 @@
 
 #include <QBuffer>
 #include <QPainter>
-#include <QTransform>
 
 #include "WonderVisionDevice.h"
 
@@ -46,7 +45,7 @@ namespace
 }
 
 WonderVisionDevice::WonderVisionDevice()
-    : stop_requested(false), status(QStringLiteral("Wonder Vision is disconnected.")),
+    : stop_requested(false), status(QStringLiteral("Mjolnir Vision is disconnected.")),
       width(DEFAULT_WIDTH), height(DEFAULT_HEIGHT),
       file_handle(nullptr), usb_handle(nullptr), pipe_in(0), pipe_out(0)
 {
@@ -61,7 +60,7 @@ bool WonderVisionDevice::Start()
 {
     Stop();
     stop_requested = false;
-    SetStatus(QStringLiteral("Connecting to Wonder Vision..."));
+    SetStatus(QStringLiteral("Connecting to Mjolnir Vision..."));
     worker = std::thread(&WonderVisionDevice::Run, this);
     return true;
 }
@@ -116,7 +115,7 @@ bool WonderVisionDevice::Open()
     }
 
     bool found = false;
-    QString failure = QStringLiteral("Wonder Vision USB device 87AD:70DB was not found.");
+    QString failure = QStringLiteral("Mjolnir Vision USB device 87AD:70DB was not found.");
 
     for(DWORD index = 0; ; ++index)
     {
@@ -152,14 +151,14 @@ bool WonderVisionDevice::Open()
                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
         if(file == INVALID_HANDLE_VALUE)
         {
-            failure = QStringLiteral("Could not open Wonder Vision (Windows error %1). Try running as administrator.").arg(static_cast<unsigned int>(GetLastError()));
+            failure = QStringLiteral("Could not open Mjolnir Vision (Windows error %1). Try running as administrator.").arg(static_cast<unsigned int>(GetLastError()));
             continue;
         }
 
         WINUSB_INTERFACE_HANDLE usb = nullptr;
         if(!WinUsb_Initialize(file, &usb))
         {
-            failure = QStringLiteral("WinUSB could not initialize Wonder Vision (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError()));
+            failure = QStringLiteral("WinUSB could not initialize Mjolnir Vision (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError()));
             CloseHandle(file);
             continue;
         }
@@ -167,7 +166,7 @@ bool WonderVisionDevice::Open()
         USB_INTERFACE_DESCRIPTOR descriptor{};
         if(!WinUsb_QueryInterfaceSettings(usb, 0, &descriptor))
         {
-            failure = QStringLiteral("Could not read Wonder Vision USB endpoints (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError()));
+            failure = QStringLiteral("Could not read Mjolnir Vision USB endpoints (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError()));
             WinUsb_Free(usb);
             CloseHandle(file);
             continue;
@@ -190,7 +189,7 @@ bool WonderVisionDevice::Open()
 
         if(input == 0 || output == 0)
         {
-            failure = QStringLiteral("Wonder Vision opened, but no bulk input/output endpoint pair was found.");
+            failure = QStringLiteral("Mjolnir Vision opened, but no bulk input/output endpoint pair was found.");
             WinUsb_Free(usb);
             CloseHandle(file);
             continue;
@@ -222,7 +221,7 @@ bool WonderVisionDevice::Open()
     if(!WinUsb_WritePipe(usb, pipe_out, handshake, sizeof(handshake), &transferred, nullptr)
        || transferred != sizeof(handshake))
     {
-        SetStatus(QStringLiteral("Wonder Vision handshake write failed (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError())));
+        SetStatus(QStringLiteral("Mjolnir Vision handshake write failed (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError())));
         Close();
         return false;
     }
@@ -232,19 +231,24 @@ bool WonderVisionDevice::Open()
     if(!WinUsb_ReadPipe(usb, pipe_in, response, sizeof(response), &transferred, nullptr)
        || transferred < 37 || response[24] == 0)
     {
-        SetStatus(QStringLiteral("Wonder Vision did not return a valid USB handshake (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError())));
+        SetStatus(QStringLiteral("Mjolnir Vision did not return a valid USB handshake (Windows error %1)." ).arg(static_cast<unsigned int>(GetLastError())));
         Close();
         return false;
     }
 
-    const int detected_width = response[36] == 0x20 ? 1600 : DEFAULT_WIDTH;
-    const int detected_height = response[36] == 0x20 ? 720 : DEFAULT_HEIGHT;
+    // Mjolnir Vision Pro reports panel mode 0x07 and sub-mode 0x02.
+    // Send this profile 640x480 JPEG frames.
+    const bool mjolnir_vision_pro = response[24] == 0x07 && response[36] == 0x02;
+    const int detected_width = mjolnir_vision_pro ? 640 : (response[36] == 0x20 ? 1600 : DEFAULT_WIDTH);
+    const int detected_height = mjolnir_vision_pro ? 480 : (response[36] == 0x20 ? 720 : DEFAULT_HEIGHT);
     {
         std::lock_guard<std::mutex> lock(mutex);
         width = detected_width;
         height = detected_height;
-        status = QStringLiteral("Connected: %1 x %2, firmware SUB 0x%3.")
-            .arg(width).arg(height).arg(response[36], 2, 16, QLatin1Char('0')).toUpper();
+        status = QStringLiteral("Connected: %1 x %2, firmware PM 0x%3 / SUB 0x%4.")
+            .arg(width).arg(height)
+            .arg(response[24], 2, 16, QLatin1Char('0'))
+            .arg(response[36], 2, 16, QLatin1Char('0')).toUpper();
     }
     return true;
 }
@@ -276,7 +280,7 @@ bool WonderVisionDevice::Send(const QImage& source)
     if(cached_packet.isEmpty() || frame_key != cached_frame_key)
     {
         QSize size = Resolution();
-        // The 2400x1080 Wonder Vision panel is normally driven with a
+        // The legacy 2400x1080 firmware profile is normally driven with a
         // 1600x720 JPEG render, which the display scales to its native panel.
         // Keeping the submitted frame at native size sends 2.25x as many
         // pixels and can overrun the panel's image-update path.
@@ -294,7 +298,6 @@ bool WonderVisionDevice::Send(const QImage& source)
             painter.drawImage((size.width() - frame.width()) / 2, (size.height() - frame.height()) / 2, frame);
             frame = canvas;
         }
-        frame = frame.transformed(QTransform().rotate(180), Qt::FastTransformation);
 
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
@@ -348,7 +351,7 @@ void WonderVisionDevice::Run()
         return;
     }
 
-    // The Wonder Vision stays stable with 1600x720 frames. Refresh at up to
+    // The existing 1600x720 firmware profile stays stable with 1600x720 frames. Refresh at up to
     // 10 FPS so animated media and sensor overlays update smoothly without
     // returning to the much heavier native-resolution transfer.
     constexpr auto FRAME_COOLDOWN = std::chrono::milliseconds(100);

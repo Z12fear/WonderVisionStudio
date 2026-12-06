@@ -10,7 +10,7 @@
 #include <QImage>
 #include <QImageReader>
 
-#include "ThermalrightLhmReader.h"
+#include "BuiltInDiagnosticsReader.h"
 #include "ThermalrightSystemMetrics.h"
 #include "WonderVisionDevice.h"
 
@@ -19,7 +19,6 @@ class QCloseEvent;
 class QComboBox;
 class QFontComboBox;
 class QLabel;
-class QLineEdit;
 class QMovie;
 class QPlainTextEdit;
 class QPushButton;
@@ -40,29 +39,23 @@ private slots:
     void OpenMedia();
     void StartScreen();
     void StopScreen();
-    void RefreshSensorCatalog();
-    void OnSensorSelectionChanged();
+    void RefreshDiagnostics();
     void Tick();
     void SaveConfiguration();
     void LoadConfiguration();
     void OnStartWithWindowsChanged(bool enabled);
-    void OnLaunchLhmChanged(bool enabled);
-    void BrowseLhmExecutable();
     void RetryStartupScreen();
 
 private:
     void BuildUi();
     void SensorLoop();
-    void ApplySensorCatalog();
-    void PopulateSensorCombo(QComboBox* combo, const std::vector<ThermalrightLhmSensorOption>& sensors, QString& preferred_id);
+    void ApplyDiagnostics();
     bool LoadMedia(const QString& path);
     bool SaveConfigurationToPath(const QString& path, bool remember_path);
     bool LoadConfigurationFromPath(const QString& path);
     void LoadLastConfiguration();
     void UpdateColorButton(QPushButton* button, const QColor& color);
-    void LaunchLhm();
     void RefreshStartupRegistration();
-    bool UpdateLhmStartupRegistration(bool enabled);
     QImage ComposeFrame();
     QString OverlayText() const;
     void SetUiStatus(const QString& text);
@@ -71,22 +64,23 @@ private:
     QLabel* preview_image;
     QLabel* media_name;
     QLabel* sensor_status;
+    QLabel* cpu_temp_value;
+    QLabel* cpu_load_value;
+    QLabel* gpu_temp_value;
+    QLabel* gpu_load_value;
     QLabel* device_status;
     QPushButton* start_button;
     QPushButton* stop_button;
     QPushButton* save_config_button;
     QPushButton* load_config_button;
     QCheckBox* start_with_windows_checkbox;
-    QComboBox* cpu_temp_combo;
-    QComboBox* cpu_load_combo;
-    QComboBox* gpu_temp_combo;
-    QComboBox* gpu_load_combo;
     QComboBox* fit_combo;
     QCheckBox* show_cpu_temp;
     QCheckBox* show_cpu_load;
     QCheckBox* show_gpu_temp;
     QCheckBox* show_gpu_load;
     QCheckBox* show_clock;
+    QCheckBox* rotate_180_checkbox;
     QCheckBox* bold_text;
     QCheckBox* italic_text;
     QCheckBox* outline_text;
@@ -112,10 +106,6 @@ private:
     QMovie* movie;
     QString media_path;
     QString last_config_path;
-    QString pending_cpu_temp_id;
-    QString pending_cpu_load_id;
-    QString pending_gpu_temp_id;
-    QString pending_gpu_load_id;
     QImage media_frame;
     QImage scaled_media_frame;
     QSize scaled_media_size;
@@ -126,17 +116,11 @@ private:
     QImage composed_frame;
     WonderVisionDevice device;
     std::atomic<bool> sensor_stop;
-    std::atomic<bool> refresh_sensors_requested;
-    std::atomic<bool> sensor_catalog_updated;
+    std::atomic<bool> refresh_diagnostics_requested;
+    std::atomic<bool> diagnostics_updated;
     std::thread sensor_thread;
     mutable std::mutex sensor_mutex;
-    ThermalrightLhmSensorCatalog sensor_catalog;
-    ThermalrightLhmSensorBindings sensor_bindings;
     ThermalrightSystemMetrics metrics;
-    bool sensor_catalog_ok;
-    QPushButton* browse_lhm_button;
-    QCheckBox* launch_lhm_with_app_checkbox;
-    QLineEdit* lhm_path_edit;
     QSystemTrayIcon* tray_icon;
     QTimer* startup_retry_timer;
     int startup_retry_count;

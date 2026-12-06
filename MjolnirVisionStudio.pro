@@ -1,0 +1,21 @@
+QT += core gui widgets
+
+TEMPLATE = app
+CONFIG += c++17
+TARGET = MjolnirVisionStudio
+
+SOURCES += \
+    main.cpp \
+    MainWindow.cpp \
+    WonderVisionDevice.cpp \
+    BuiltInDiagnosticsReader.cpp
+
+HEADERS += \
+    MainWindow.h \
+    WonderVisionDevice.h \
+    BuiltInDiagnosticsReader.h \
+    ThermalrightSystemMetrics.h
+
+win32 {
+    LIBS += -lsetupapi -lwinusb -lwinhttp -lshell32 -luser32 -lole32 -loleaut32 -lwbemuuid
+}
