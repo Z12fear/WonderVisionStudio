@@ -86,6 +86,12 @@ void WonderVisionDevice::SetFrame(const QImage& frame)
     frame_cv.notify_one();
 }
 
+void WonderVisionDevice::SetFrameRate(int frames_per_second)
+{
+    frame_rate_fps = qBound(1, frames_per_second, 20);
+    frame_cv.notify_one();
+}
+
 QString WonderVisionDevice::Status() const
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -351,10 +357,8 @@ void WonderVisionDevice::Run()
         return;
     }
 
-    // The existing 1600x720 firmware profile stays stable with 1600x720 frames. Refresh at up to
-    // 10 FPS so animated media and sensor overlays update smoothly without
-    // returning to the much heavier native-resolution transfer.
-    constexpr auto FRAME_COOLDOWN = std::chrono::milliseconds(100);
+    // Limit USB traffic to the selected rate. The 5 FPS default reduces USB,
+    // JPEG encoding, and display work for mostly static content.
     while(!stop_requested)
     {
         QImage frame;
@@ -373,7 +377,8 @@ void WonderVisionDevice::Run()
             break;
         }
         std::unique_lock<std::mutex> lock(mutex);
-        frame_cv.wait_for(lock, FRAME_COOLDOWN, [this]() { return stop_requested.load(); });
+        const int target_fps = qBound(1, frame_rate_fps.load(), 20);
+        frame_cv.wait_for(lock, std::chrono::milliseconds(1000 / target_fps), [this]() { return stop_requested.load(); });
     }
     Close();
 }

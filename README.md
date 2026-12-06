@@ -10,11 +10,15 @@ The app locates the screen over USB (`87AD:70DB`) and uses WinUSB. Close other s
 
 ## CPU and GPU sensors
 
-No extra sensor program is needed. CPU load comes from Windows system timing, and GPU temperature and load come directly from the installed NVIDIA graphics driver. The app does not bundle or install a driver.
+No extra sensor program is needed. CPU usage and system memory come from Windows. GPU usage uses the installed graphics driver when available, with a Windows GPU performance-counter fallback. NVIDIA driver telemetry also provides GPU temperature and video memory. The app does not bundle or install a driver.
 
-CPU temperature is shown when the PC firmware exposes a CPU ACPI thermal reading to Windows. Many desktop boards do not expose that reading, so `--` may appear for CPU temperature even while the other diagnostics work. The app does not install a kernel driver to access protected CPU sensors.
+CPU temperature is shown when the PC firmware exposes a CPU ACPI thermal reading to Windows. Many desktop boards do not expose that reading, so `-- C` may appear for CPU temperature even while the other diagnostics work. The app does not install a kernel driver to access protected CPU sensors. GPU temperature and video memory depend on NVIDIA driver telemetry.
 
-In **Display → On-screen diagnostics**, turn CPU temperature, CPU load, GPU temperature, and GPU load on or off independently. These choices are saved with the app config and also apply to matching tokens in custom overlay text. The **Diagnostics** tab shows the live readings and which sources are available.
+In **Display → On-screen diagnostics**, turn CPU temperature, CPU usage, GPU temperature, GPU usage, RAM, and GPU memory on or off independently. RAM and GPU memory overlay lines are off by default to keep the display uncluttered. These choices are saved with the app config and also apply to matching tokens in custom overlay text. The **Diagnostics** tab shows the live readings and which sources are available.
+
+## Frame rate and resource use
+
+Use **Display → Image → Target FPS** to set the display update rate from 1 to 20 FPS. It starts at 5 FPS to reduce USB traffic and image encoding; raise it for smoother animations. The preview also skips redraws when its image has not changed, and CPU temperature polling is cached between slower firmware queries.
 
 ## Build on Windows
 
@@ -30,5 +34,5 @@ The app is written to `build_mjolnir_config\release_mjolnir\MjolnirVisionStudio.
 
 1. Open `MjolnirVisionStudio.exe`.
 2. Choose an image or animated GIF.
-3. Use **Display** to choose which diagnostics to show and adjust image orientation; use **Overlay** to style the text; then click **Start Screen**.
+3. Use **Display** to choose diagnostics, adjust image orientation, and set the target FPS; use **Overlay** to style the text; then click **Start Screen**.
 4. Save your setup with **Save Config...** if you want it to load next time.

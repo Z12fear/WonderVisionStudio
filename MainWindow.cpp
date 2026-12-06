@@ -57,14 +57,24 @@ namespace
     {
         return valid ? QString::number(value) + suffix : QStringLiteral("--") + suffix;
     }
+
+    QString MemoryMetric(unsigned long long used_bytes, unsigned long long total_bytes, bool valid)
+    {
+        if(!valid || total_bytes == 0) return QStringLiteral("--");
+        constexpr double bytes_per_gb = 1024.0 * 1024.0 * 1024.0;
+        return QStringLiteral("%1 / %2 GB")
+            .arg(static_cast<double>(used_bytes) / bytes_per_gb, 0, 'f', 1)
+            .arg(static_cast<double>(total_bytes) / bytes_per_gb, 0, 'f', 1);
+    }
 }
 MainWindow::MainWindow(bool start_screen_on_launch, bool start_minimized_to_tray, QWidget* parent)
     : QMainWindow(parent), preview(nullptr), preview_image(nullptr), media_name(nullptr),
       sensor_status(nullptr), cpu_temp_value(nullptr), cpu_load_value(nullptr), gpu_temp_value(nullptr), gpu_load_value(nullptr),
+      ram_usage_value(nullptr), gpu_memory_value(nullptr),
       device_status(nullptr), start_button(nullptr), stop_button(nullptr),
       save_config_button(nullptr), load_config_button(nullptr), start_with_windows_checkbox(nullptr),
-      fit_combo(nullptr), show_cpu_temp(nullptr), show_cpu_load(nullptr),
-      show_gpu_temp(nullptr), show_gpu_load(nullptr), show_clock(nullptr), rotate_180_checkbox(nullptr), bold_text(nullptr), italic_text(nullptr),
+      fit_combo(nullptr), frame_rate_slider(nullptr), frame_rate_value_label(nullptr), show_cpu_temp(nullptr), show_cpu_load(nullptr),
+      show_gpu_temp(nullptr), show_gpu_load(nullptr), show_ram(nullptr), show_gpu_memory(nullptr), show_clock(nullptr), rotate_180_checkbox(nullptr), bold_text(nullptr), italic_text(nullptr),
       outline_text(nullptr),
       font_size_slider(nullptr), text_x_slider(nullptr), text_y_slider(nullptr), background_opacity_slider(nullptr),
       outline_width_slider(nullptr), corner_radius_slider(nullptr), text_padding_slider(nullptr),
@@ -103,7 +113,8 @@ MainWindow::MainWindow(bool start_screen_on_launch, bool start_minimized_to_tray
     BuildUi();
 
     ui_timer = new QTimer(this);
-    ui_timer->setInterval(50);
+    ui_timer->setInterval(qMax(50, 1000 / frame_rate_slider->value()));
+    device.SetFrameRate(frame_rate_slider->value());
     connect(ui_timer, &QTimer::timeout, this, &MainWindow::Tick);
     ui_timer->start();
 
@@ -139,6 +150,7 @@ MainWindow::~MainWindow()
 {
     device.Stop();
     sensor_stop = true;
+    sensor_condition.notify_all();
     if(sensor_thread.joinable())
     {
         sensor_thread.join();
@@ -213,9 +225,11 @@ void MainWindow::BuildUi()
     QGroupBox* items_group = new QGroupBox(QStringLiteral("On-screen diagnostics"), display_page);
     QVBoxLayout* items_layout = new QVBoxLayout(items_group);
     show_cpu_temp = new QCheckBox(QStringLiteral("Show CPU temperature"), items_group);
-    show_cpu_load = new QCheckBox(QStringLiteral("Show CPU load"), items_group);
+    show_cpu_load = new QCheckBox(QStringLiteral("Show CPU usage"), items_group);
     show_gpu_temp = new QCheckBox(QStringLiteral("Show GPU temperature"), items_group);
     show_gpu_load = new QCheckBox(QStringLiteral("Show GPU load"), items_group);
+    show_ram = new QCheckBox(QStringLiteral("Show RAM usage"), items_group);
+    show_gpu_memory = new QCheckBox(QStringLiteral("Show GPU memory"), items_group);
     show_clock = new QCheckBox(QStringLiteral("Show clock"), items_group);
     rotate_180_checkbox = new QCheckBox(QStringLiteral("Rotate 180 degrees (image + stats)"), items_group);
 
@@ -223,16 +237,22 @@ void MainWindow::BuildUi()
     show_cpu_load->setChecked(true);
     show_gpu_temp->setChecked(true);
     show_gpu_load->setChecked(true);
+    show_ram->setChecked(false);
+    show_gpu_memory->setChecked(false);
     show_clock->setChecked(true);
     rotate_180_checkbox->setChecked(false);
     show_cpu_temp->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
-    show_cpu_load->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
+    show_cpu_load->setToolTip(QStringLiteral("Toggle CPU usage on or off independently."));
     show_gpu_temp->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
     show_gpu_load->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
+    show_ram->setToolTip(QStringLiteral("Optionally include used and total system memory in the display overlay."));
+    show_gpu_memory->setToolTip(QStringLiteral("Optionally include used and total graphics memory in the display overlay."));
     items_layout->addWidget(show_cpu_temp);
     items_layout->addWidget(show_cpu_load);
     items_layout->addWidget(show_gpu_temp);
     items_layout->addWidget(show_gpu_load);
+    items_layout->addWidget(show_ram);
+    items_layout->addWidget(show_gpu_memory);
     items_layout->addWidget(show_clock);
     items_layout->addWidget(rotate_180_checkbox);
     display_layout->addWidget(items_group);
@@ -242,6 +262,21 @@ void MainWindow::BuildUi()
     fit_combo->addItems({QStringLiteral("Fit image"), QStringLiteral("Fill screen")});
     fit_combo->setCurrentIndex(1);
     image_form->addRow(QStringLiteral("Scale"), fit_combo);
+    frame_rate_slider = new QSlider(Qt::Horizontal, image_group);
+    frame_rate_slider->setRange(1, 20);
+    frame_rate_slider->setValue(5);
+    frame_rate_slider->setTickPosition(QSlider::TicksBelow);
+    frame_rate_slider->setTickInterval(1);
+    frame_rate_slider->setToolTip(QStringLiteral("Lower frame rates reduce USB traffic, image encoding, and display work."));
+    frame_rate_value_label = new QLabel(QStringLiteral("5 FPS"), image_group);
+    frame_rate_value_label->setMinimumWidth(52);
+    frame_rate_value_label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    QWidget* frame_rate_control = new QWidget(image_group);
+    QHBoxLayout* frame_rate_layout = new QHBoxLayout(frame_rate_control);
+    frame_rate_layout->setContentsMargins(0, 0, 0, 0);
+    frame_rate_layout->addWidget(frame_rate_slider, 1);
+    frame_rate_layout->addWidget(frame_rate_value_label);
+    image_form->addRow(QStringLiteral("Target FPS"), frame_rate_control);
     display_layout->addWidget(image_group);
     QGroupBox* startup_group = new QGroupBox(QStringLiteral("Startup"), display_page);
     QVBoxLayout* startup_layout = new QVBoxLayout(startup_group);
@@ -311,11 +346,11 @@ void MainWindow::BuildUi()
     QGroupBox* custom_text_group = new QGroupBox(QStringLiteral("Rewrite the overlay text"), overlay_page);
     QVBoxLayout* custom_text_layout = new QVBoxLayout(custom_text_group);
     custom_text_edit = new QPlainTextEdit(custom_text_group);
-    custom_text_edit->setPlaceholderText(QStringLiteral("Example:\nCPU {cpu_temp} °C  {cpu_load}%\nGPU {gpu_temp} °C  {gpu_load}%\n{clock}"));
+    custom_text_edit->setPlaceholderText(QStringLiteral("Example:\nCPU temp {cpu_temp} C\nCPU usage {cpu_load}%\nGPU temp {gpu_temp} C  load {gpu_load}%\nRAM {ram_usage}"));
     custom_text_edit->setMaximumBlockCount(12);
     custom_text_edit->setMaximumHeight(110);
     custom_text_layout->addWidget(custom_text_edit);
-    QLabel* custom_text_help = new QLabel(QStringLiteral("Your text replaces the automatic CPU/GPU/clock lines. Leave it blank to use those lines. Tokens: {cpu_temp}, {cpu_load}, {gpu_temp}, {gpu_load}, {clock}."), custom_text_group);
+    QLabel* custom_text_help = new QLabel(QStringLiteral("Your text replaces the automatic diagnostic lines. Leave it blank to use those lines. Tokens: {cpu_temp}, {cpu_load}, {gpu_temp}, {gpu_load}, {ram_usage}, {gpu_memory}, {clock}."), custom_text_group);
     custom_text_help->setWordWrap(true);
     custom_text_layout->addWidget(custom_text_help);
     overlay_page_layout->addWidget(custom_text_group);
@@ -348,11 +383,13 @@ void MainWindow::BuildUi()
         metrics_grid->addWidget(card, row, column);
     };
     add_metric_card(0, 0, QStringLiteral("CPU temperature"), cpu_temp_value);
-    add_metric_card(0, 1, QStringLiteral("CPU load"), cpu_load_value);
+    add_metric_card(0, 1, QStringLiteral("CPU usage"), cpu_load_value);
     add_metric_card(1, 0, QStringLiteral("GPU temperature"), gpu_temp_value);
     add_metric_card(1, 1, QStringLiteral("GPU load"), gpu_load_value);
+    add_metric_card(2, 0, QStringLiteral("System memory"), ram_usage_value);
+    add_metric_card(2, 1, QStringLiteral("GPU memory"), gpu_memory_value);
     sensors_layout->addLayout(metrics_grid);
-    QLabel* diagnostics_help = new QLabel(QStringLiteral("CPU load is read from Windows. GPU readings come from the installed NVIDIA graphics driver. CPU temperature appears when the motherboard exposes a CPU ACPI reading; this PC may not provide one to Windows."), sensors_group);
+    QLabel* diagnostics_help = new QLabel(QStringLiteral("CPU usage and RAM are read from Windows. GPU load uses the graphics driver or Windows GPU counters; NVIDIA driver telemetry adds temperature and graphics memory. CPU temperature appears only when the PC firmware exposes it to Windows."), sensors_group);
     diagnostics_help->setObjectName(QStringLiteral("mutedLabel"));
     diagnostics_help->setWordWrap(true);
     sensors_layout->addWidget(diagnostics_help);
@@ -387,6 +424,12 @@ void MainWindow::BuildUi()
     {
         media_scale_dirty = true;
         output_dirty = true;
+    });
+    connect(frame_rate_slider, &QSlider::valueChanged, this, [this](int frames_per_second)
+    {
+        frame_rate_value_label->setText(QStringLiteral("%1 FPS").arg(frames_per_second));
+        device.SetFrameRate(frames_per_second);
+        if(ui_timer) ui_timer->setInterval(qMax(50, 1000 / frames_per_second));
     });
     const auto mark_output_dirty = [this]() { output_dirty = true; };
     connect(text_x_slider, &QSlider::valueChanged, this, mark_output_dirty);
@@ -439,6 +482,8 @@ void MainWindow::BuildUi()
     connect(show_cpu_load, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_gpu_temp, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_gpu_load, &QCheckBox::toggled, this, mark_output_dirty);
+    connect(show_ram, &QCheckBox::toggled, this, mark_output_dirty);
+    connect(show_gpu_memory, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_clock, &QCheckBox::toggled, this, mark_output_dirty);
     connect(rotate_180_checkbox, &QCheckBox::toggled, this, mark_output_dirty);
 
@@ -507,7 +552,7 @@ bool MainWindow::LoadMedia(const QString& path)
     if(animated)
     {
         QMovie* new_movie = new QMovie(path, QByteArray(), this);
-        new_movie->setCacheMode(QMovie::CacheAll);
+        new_movie->setCacheMode(QMovie::CacheNone);
         if(!new_movie->isValid())
         {
             delete new_movie;
@@ -588,15 +633,18 @@ bool MainWindow::SaveConfigurationToPath(const QString& path, bool remember_path
 {
     QSettings config(path, QSettings::IniFormat);
     config.clear();
-    config.setValue(QStringLiteral("version"), 1);
+    config.setValue(QStringLiteral("version"), 2);
     config.setValue(QStringLiteral("media/path"), media_path);
     config.setValue(QStringLiteral("display/showCpuTemperature"), show_cpu_temp->isChecked());
     config.setValue(QStringLiteral("display/showCpuLoad"), show_cpu_load->isChecked());
     config.setValue(QStringLiteral("display/showGpuTemperature"), show_gpu_temp->isChecked());
     config.setValue(QStringLiteral("display/showGpuLoad"), show_gpu_load->isChecked());
+    config.setValue(QStringLiteral("display/showRam"), show_ram->isChecked());
+    config.setValue(QStringLiteral("display/showGpuMemory"), show_gpu_memory->isChecked());
     config.setValue(QStringLiteral("display/showClock"), show_clock->isChecked());
     config.setValue(QStringLiteral("display/rotate180"), rotate_180_checkbox->isChecked());
     config.setValue(QStringLiteral("display/fitMode"), fit_combo->currentIndex());
+    config.setValue(QStringLiteral("display/frameRateFps"), frame_rate_slider->value());
     config.setValue(QStringLiteral("overlay/x"), text_x_slider->value());
     config.setValue(QStringLiteral("overlay/y"), text_y_slider->value());
     config.setValue(QStringLiteral("overlay/size"), font_size_slider->value());
@@ -650,9 +698,12 @@ bool MainWindow::LoadConfigurationFromPath(const QString& path)
     show_cpu_load->setChecked(config.value(QStringLiteral("display/showCpuLoad"), true).toBool());
     show_gpu_temp->setChecked(config.value(QStringLiteral("display/showGpuTemperature"), true).toBool());
     show_gpu_load->setChecked(config.value(QStringLiteral("display/showGpuLoad"), true).toBool());
+    show_ram->setChecked(config.value(QStringLiteral("display/showRam"), false).toBool());
+    show_gpu_memory->setChecked(config.value(QStringLiteral("display/showGpuMemory"), false).toBool());
     show_clock->setChecked(config.value(QStringLiteral("display/showClock"), true).toBool());
     rotate_180_checkbox->setChecked(config.value(QStringLiteral("display/rotate180"), false).toBool());
     fit_combo->setCurrentIndex(qBound(0, config.value(QStringLiteral("display/fitMode"), 1).toInt(), fit_combo->count() - 1));
+    frame_rate_slider->setValue(qBound(1, config.value(QStringLiteral("display/frameRateFps"), 5).toInt(), 20));
     text_x_slider->setValue(config.value(QStringLiteral("overlay/x"), 4).toInt());
     text_y_slider->setValue(config.value(QStringLiteral("overlay/y"), 4).toInt());
     font_size_slider->setValue(config.value(QStringLiteral("overlay/size"), 34).toInt());
@@ -828,6 +879,7 @@ void MainWindow::StopScreen()
 void MainWindow::RefreshDiagnostics()
 {
     refresh_diagnostics_requested = true;
+    sensor_condition.notify_one();
     sensor_status->setText(QStringLiteral("Refreshing built-in diagnostics..."));
 }
 
@@ -844,11 +896,11 @@ void MainWindow::SensorLoop()
             metrics = current;
         }
         diagnostics_updated = true;
-
-        for(int i = 0; i < 10 && !sensor_stop; ++i)
+        std::unique_lock<std::mutex> wait_lock(sensor_wait_mutex);
+        sensor_condition.wait_for(wait_lock, std::chrono::seconds(1), [this]()
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
+            return sensor_stop.load() || refresh_diagnostics_requested.load();
+        });
     }
 }
 
@@ -861,16 +913,20 @@ void MainWindow::ApplyDiagnostics()
         current = metrics;
     }
 
-    cpu_temp_value->setText(Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral(" °C")));
+    cpu_temp_value->setText(Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral(" C")));
     cpu_load_value->setText(Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%")));
-    gpu_temp_value->setText(Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral(" °C")));
+    gpu_temp_value->setText(Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral(" C")));
     gpu_load_value->setText(Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%")));
+    ram_usage_value->setText(MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid));
+    gpu_memory_value->setText(MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid));
 
     QStringList available;
     if(current.cpu_temp_valid) available << QStringLiteral("CPU temperature");
-    if(current.cpu_load_valid) available << QStringLiteral("CPU load");
+    if(current.cpu_load_valid) available << QStringLiteral("CPU usage");
     if(current.gpu_temp_valid) available << QStringLiteral("GPU temperature");
     if(current.gpu_load_valid) available << QStringLiteral("GPU load");
+    if(current.ram_valid) available << QStringLiteral("system memory");
+    if(current.gpu_memory_valid) available << QStringLiteral("GPU memory");
     QStringList notes;
     if(!current.cpu_temp_valid)
     {
@@ -878,7 +934,11 @@ void MainWindow::ApplyDiagnostics()
     }
     if(!current.gpu_temp_valid && !current.gpu_load_valid)
     {
-        notes << QStringLiteral("NVIDIA GPU telemetry is unavailable; check that the graphics driver is installed.");
+        notes << QStringLiteral("GPU telemetry is unavailable from the graphics driver and Windows counters.");
+    }
+    else if(!current.gpu_temp_valid)
+    {
+        notes << QStringLiteral("GPU temperature may not be exposed by this graphics adapter.");
     }
     QString status = available.isEmpty()
         ? QStringLiteral("Waiting for Windows and graphics-driver readings.")
@@ -905,12 +965,16 @@ QString MainWindow::OverlayText() const
             const bool has_cpu_load = line.contains(QStringLiteral("{cpu_load}"));
             const bool has_gpu_temp = line.contains(QStringLiteral("{gpu_temp}"));
             const bool has_gpu_load = line.contains(QStringLiteral("{gpu_load}"));
+            const bool has_ram = line.contains(QStringLiteral("{ram_usage}"));
+            const bool has_gpu_memory = line.contains(QStringLiteral("{gpu_memory}"));
             const bool has_clock = line.contains(QStringLiteral("{clock}"));
-            const bool has_diagnostic = has_cpu_temp || has_cpu_load || has_gpu_temp || has_gpu_load || has_clock;
+            const bool has_diagnostic = has_cpu_temp || has_cpu_load || has_gpu_temp || has_gpu_load || has_ram || has_gpu_memory || has_clock;
             const bool has_enabled_diagnostic = (has_cpu_temp && show_cpu_temp->isChecked())
                 || (has_cpu_load && show_cpu_load->isChecked())
                 || (has_gpu_temp && show_gpu_temp->isChecked())
                 || (has_gpu_load && show_gpu_load->isChecked())
+                || (has_ram && show_ram->isChecked())
+                || (has_gpu_memory && show_gpu_memory->isChecked())
                 || (has_clock && show_clock->isChecked());
             if(has_diagnostic && !has_enabled_diagnostic) continue;
 
@@ -918,6 +982,8 @@ QString MainWindow::OverlayText() const
             line.replace(QStringLiteral("{cpu_load}"), show_cpu_load->isChecked() ? Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("")) : QString());
             line.replace(QStringLiteral("{gpu_temp}"), show_gpu_temp->isChecked() ? Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral("")) : QString());
             line.replace(QStringLiteral("{gpu_load}"), show_gpu_load->isChecked() ? Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("")) : QString());
+            line.replace(QStringLiteral("{ram_usage}"), show_ram->isChecked() ? MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid) : QString());
+            line.replace(QStringLiteral("{gpu_memory}"), show_gpu_memory->isChecked() ? MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid) : QString());
             line.replace(QStringLiteral("{clock}"), show_clock->isChecked()
                 ? QDateTime::currentDateTime().toString(QStringLiteral("ddd  MMM d   hh:mm:ss")) : QString());
             output_lines << line;
@@ -926,20 +992,12 @@ QString MainWindow::OverlayText() const
     }
 
     QStringList lines;
-    if(show_cpu_temp->isChecked() || show_cpu_load->isChecked())
-    {
-        QStringList values;
-        if(show_cpu_temp->isChecked()) values << Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral("°C"));
-        if(show_cpu_load->isChecked()) values << Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%"));
-        lines << QStringLiteral("CPU   %1").arg(values.join(QStringLiteral("   ")));
-    }
-    if(show_gpu_temp->isChecked() || show_gpu_load->isChecked())
-    {
-        QStringList values;
-        if(show_gpu_temp->isChecked()) values << Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral("°C"));
-        if(show_gpu_load->isChecked()) values << Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%"));
-        lines << QStringLiteral("GPU   %1").arg(values.join(QStringLiteral("   ")));
-    }
+    if(show_cpu_temp->isChecked()) lines << QStringLiteral("CPU TEMP  %1").arg(Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral(" C")));
+    if(show_cpu_load->isChecked()) lines << QStringLiteral("CPU USAGE  %1").arg(Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%")));
+    if(show_gpu_temp->isChecked()) lines << QStringLiteral("GPU TEMP  %1").arg(Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral(" C")));
+    if(show_gpu_load->isChecked()) lines << QStringLiteral("GPU USAGE  %1").arg(Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%")));
+    if(show_ram->isChecked()) lines << QStringLiteral("RAM  %1").arg(MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid));
+    if(show_gpu_memory->isChecked()) lines << QStringLiteral("GPU MEM  %1").arg(MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid));
     if(show_clock->isChecked())
     {
         lines << QDateTime::currentDateTime().toString(QStringLiteral("ddd  MMM d   hh:mm:ss"));
@@ -958,7 +1016,8 @@ QImage MainWindow::ComposeFrame()
         {
             const Qt::AspectRatioMode mode = fit_combo->currentIndex() == 0
                 ? Qt::KeepAspectRatio : Qt::KeepAspectRatioByExpanding;
-            const QImage scaled = media_frame.scaled(size, mode, Qt::SmoothTransformation);
+            const Qt::TransformationMode quality = animated ? Qt::FastTransformation : Qt::SmoothTransformation;
+            const QImage scaled = media_frame.scaled(size, mode, quality);
             if(fit_combo->currentIndex() == 0)
             {
                 QPainter painter(&base);
@@ -1055,16 +1114,22 @@ void MainWindow::Tick()
         device.SetFrame(composed_frame);
     }
     // Fit the 20:9 panel inside the preview bounds without distortion.
-    if(!composed_frame.isNull())
+    const QSize current_preview_size = preview_image->size();
+    if(!composed_frame.isNull() && (content_changed || current_preview_size != last_preview_size))
     {
         preview_image->setPixmap(QPixmap::fromImage(composed_frame).scaled(preview_image->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+        last_preview_size = current_preview_size;
     }
     const QString status = device.Status();
-    device_status->setText(status);
+    if(status != last_device_status)
+    {
+        device_status->setText(status);
+        last_device_status = status;
+    }
     const bool running = status.startsWith(QStringLiteral("Connecting"), Qt::CaseInsensitive)
                       || status.startsWith(QStringLiteral("Connected"), Qt::CaseInsensitive);
-    start_button->setEnabled(!running);
-    stop_button->setEnabled(running);
+    if(start_button->isEnabled() == running) start_button->setEnabled(!running);
+    if(stop_button->isEnabled() != running) stop_button->setEnabled(running);
 }
 
 void MainWindow::SetUiStatus(const QString& text)

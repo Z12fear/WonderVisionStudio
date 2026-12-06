@@ -17,5 +17,5 @@ HEADERS += \
     ThermalrightSystemMetrics.h
 
 win32 {
-    LIBS += -lsetupapi -lwinusb -lwinhttp -lshell32 -luser32 -lole32 -loleaut32 -lwbemuuid
+    LIBS += -lsetupapi -lwinusb -lwinhttp -lshell32 -luser32 -lole32 -loleaut32 -lwbemuuid -lpdh
 }

@@ -4,11 +4,15 @@
 #include <windows.h>
 #include <wbemidl.h>
 #include <oleauto.h>
+#include <pdh.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cwctype>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -21,12 +25,20 @@ namespace
         unsigned int memory;
     };
 
+    struct NvmlMemoryInfo
+    {
+        unsigned long long total;
+        unsigned long long free;
+        unsigned long long used;
+    };
+
     using NvmlInit = NvmlReturn (__cdecl*)();
     using NvmlShutdown = NvmlReturn (__cdecl*)();
     using NvmlDeviceGetCount = NvmlReturn (__cdecl*)(unsigned int*);
     using NvmlDeviceGetHandleByIndex = NvmlReturn (__cdecl*)(unsigned int, NvmlDevice*);
     using NvmlDeviceGetTemperature = NvmlReturn (__cdecl*)(NvmlDevice, unsigned int, unsigned int*);
     using NvmlDeviceGetUtilizationRates = NvmlReturn (__cdecl*)(NvmlDevice, NvmlUtilization*);
+    using NvmlDeviceGetMemoryInfo = NvmlReturn (__cdecl*)(NvmlDevice, NvmlMemoryInfo*);
 
     uint64_t FileTimeValue(const FILETIME& value)
     {
@@ -52,6 +64,10 @@ struct BuiltInDiagnosticsReader::Impl
     IWbemLocator* wmi_locator = nullptr;
     IWbemServices* wmi_services = nullptr;
     bool wmi_attempted = false;
+    std::chrono::steady_clock::time_point cpu_temp_last_attempt{};
+    bool cpu_temp_cache_ready = false;
+    bool cpu_temp_last_valid = false;
+    int cpu_temp_last_value = 0;
 
     FILETIME previous_idle{};
     FILETIME previous_kernel{};
@@ -64,7 +80,10 @@ struct BuiltInDiagnosticsReader::Impl
     NvmlDeviceGetHandleByIndex nvml_get_device = nullptr;
     NvmlDeviceGetTemperature nvml_get_temperature = nullptr;
     NvmlDeviceGetUtilizationRates nvml_get_utilization = nullptr;
+    NvmlDeviceGetMemoryInfo nvml_get_memory_info = nullptr;
     bool nvml_initialized = false;
+    PDH_HQUERY gpu_query = nullptr;
+    PDH_HCOUNTER gpu_utilization_counter = nullptr;
 
     Impl()
     {
@@ -77,6 +96,7 @@ struct BuiltInDiagnosticsReader::Impl
     {
         if(nvml_initialized && nvml_shutdown) nvml_shutdown();
         if(nvml_module) FreeLibrary(nvml_module);
+        if(gpu_query) PdhCloseQuery(gpu_query);
         if(wmi_services) wmi_services->Release();
         if(wmi_locator) wmi_locator->Release();
         if(com_initialized) CoUninitialize();
@@ -113,6 +133,15 @@ struct BuiltInDiagnosticsReader::Impl
 
     bool ReadCpuTemperature(int& temperature_c)
     {
+        const auto now = std::chrono::steady_clock::now();
+        if(cpu_temp_cache_ready && now - cpu_temp_last_attempt < std::chrono::seconds(5))
+        {
+            if(cpu_temp_last_valid) temperature_c = cpu_temp_last_value;
+            return cpu_temp_last_valid;
+        }
+        cpu_temp_cache_ready = true;
+        cpu_temp_last_attempt = now;
+        cpu_temp_last_valid = false;
         InitializeWmi();
         if(!wmi_services) return false;
 
@@ -181,6 +210,8 @@ struct BuiltInDiagnosticsReader::Impl
             if(found_cpu_temperature) break;
         }
         enumerator->Release();
+        cpu_temp_last_valid = found_cpu_temperature;
+        if(found_cpu_temperature) cpu_temp_last_value = temperature_c;
         return found_cpu_temperature;
     }
 
@@ -195,6 +226,7 @@ struct BuiltInDiagnosticsReader::Impl
         nvml_get_device = reinterpret_cast<NvmlDeviceGetHandleByIndex>(GetProcAddress(nvml_module, "nvmlDeviceGetHandleByIndex_v2"));
         nvml_get_temperature = reinterpret_cast<NvmlDeviceGetTemperature>(GetProcAddress(nvml_module, "nvmlDeviceGetTemperature"));
         nvml_get_utilization = reinterpret_cast<NvmlDeviceGetUtilizationRates>(GetProcAddress(nvml_module, "nvmlDeviceGetUtilizationRates"));
+        nvml_get_memory_info = reinterpret_cast<NvmlDeviceGetMemoryInfo>(GetProcAddress(nvml_module, "nvmlDeviceGetMemoryInfo"));
         if(!init || !nvml_shutdown || !nvml_get_count || !nvml_get_device || !nvml_get_temperature || !nvml_get_utilization)
         {
             FreeLibrary(nvml_module);
@@ -228,7 +260,72 @@ struct BuiltInDiagnosticsReader::Impl
                 metrics.gpu_load_pct = static_cast<int>(utilization.gpu);
                 metrics.gpu_load_valid = true;
             }
+            NvmlMemoryInfo memory{};
+            if(nvml_get_memory_info && nvml_get_memory_info(device, &memory) == 0
+                && memory.total > 0 && memory.used <= memory.total)
+            {
+                metrics.gpu_memory_used_bytes = memory.used;
+                metrics.gpu_memory_total_bytes = memory.total;
+                metrics.gpu_memory_valid = true;
+            }
             if(metrics.gpu_temp_valid && metrics.gpu_load_valid) return;
+        }
+    }
+
+    void InitializeWindowsGpuCounter()
+    {
+        if(PdhOpenQueryW(nullptr, 0, &gpu_query) != ERROR_SUCCESS) return;
+        if(PdhAddEnglishCounterW(gpu_query, L"\\GPU Engine(*)\\Utilization Percentage", 0,
+                                 &gpu_utilization_counter) != ERROR_SUCCESS)
+        {
+            PdhCloseQuery(gpu_query);
+            gpu_query = nullptr;
+            gpu_utilization_counter = nullptr;
+            return;
+        }
+        PdhCollectQueryData(gpu_query);
+    }
+
+    bool ReadWindowsGpuLoad(int& load_pct)
+    {
+        if(!gpu_query) InitializeWindowsGpuCounter();
+        if(!gpu_query || !gpu_utilization_counter || PdhCollectQueryData(gpu_query) != ERROR_SUCCESS) return false;
+        DWORD buffer_size = 0;
+        DWORD item_count = 0;
+        const PDH_STATUS size_status = PdhGetFormattedCounterArrayW(gpu_utilization_counter, PDH_FMT_DOUBLE,
+                                                                     &buffer_size, &item_count, nullptr);
+        if(size_status != PDH_MORE_DATA || buffer_size == 0 || item_count == 0) return false;
+        std::vector<unsigned char> buffer(buffer_size);
+        auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(buffer.data());
+        const PDH_STATUS read_status = PdhGetFormattedCounterArrayW(gpu_utilization_counter, PDH_FMT_DOUBLE,
+                                                                     &buffer_size, &item_count, items);
+        if(read_status != ERROR_SUCCESS) return false;
+        double combined = 0.0;
+        bool found_value = false;
+        for(DWORD index = 0; index < item_count; ++index)
+        {
+            const PDH_FMT_COUNTERVALUE& value = items[index].FmtValue;
+            if((value.CStatus == PDH_CSTATUS_VALID_DATA || value.CStatus == PDH_CSTATUS_NEW_DATA)
+                && std::isfinite(value.doubleValue) && value.doubleValue >= 0.0)
+            {
+                combined += value.doubleValue;
+                found_value = true;
+            }
+        }
+        if(!found_value) return false;
+        load_pct = static_cast<int>(std::min(100.0, combined) + 0.5);
+        return true;
+    }
+
+    void ReadSystemMemory(ThermalrightSystemMetrics& metrics)
+    {
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof(memory);
+        if(GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys > 0)
+        {
+            metrics.ram_total_bytes = memory.ullTotalPhys;
+            metrics.ram_used_bytes = memory.ullTotalPhys - memory.ullAvailPhys;
+            metrics.ram_valid = true;
         }
     }
 
@@ -279,5 +376,11 @@ bool BuiltInDiagnosticsReader::TryRead(ThermalrightSystemMetrics& metrics)
     impl->ReadCpuLoad(metrics);
     metrics.cpu_temp_valid = impl->ReadCpuTemperature(metrics.cpu_temp_c);
     impl->ReadNvidiaMetrics(metrics);
-    return metrics.cpu_temp_valid || metrics.cpu_load_valid || metrics.gpu_temp_valid || metrics.gpu_load_valid;
+    if(!metrics.gpu_load_valid)
+    {
+        metrics.gpu_load_valid = impl->ReadWindowsGpuLoad(metrics.gpu_load_pct);
+    }
+    impl->ReadSystemMemory(metrics);
+    return metrics.cpu_temp_valid || metrics.cpu_load_valid || metrics.gpu_temp_valid || metrics.gpu_load_valid
+        || metrics.ram_valid || metrics.gpu_memory_valid;
 }

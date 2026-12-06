@@ -1,8 +1,12 @@
 @echo off
 setlocal
 set "ROOT=%~dp0"
-set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-set "QTDIR=C:\Qt\5.15.0\msvc2019_64"
+if not defined VCVARS set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+if not defined QTDIR set "QTDIR=C:\Qt\5.15.0\msvc2019_64"
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VCVARS%" if exist "%VSWHERE%" (
+    for /f "usebackq delims=" %%I in (`"%VSWHERE%" -latest -products * -find "VC\Auxiliary\Build\vcvars64.bat"`) do set "VCVARS=%%I"
+)
 set "BUILD_DIR=build_mjolnir_config"
 set "APP_DIR=release_mjolnir"
 

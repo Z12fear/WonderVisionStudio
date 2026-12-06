@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -68,6 +69,8 @@ private:
     QLabel* cpu_load_value;
     QLabel* gpu_temp_value;
     QLabel* gpu_load_value;
+    QLabel* ram_usage_value;
+    QLabel* gpu_memory_value;
     QLabel* device_status;
     QPushButton* start_button;
     QPushButton* stop_button;
@@ -75,10 +78,14 @@ private:
     QPushButton* load_config_button;
     QCheckBox* start_with_windows_checkbox;
     QComboBox* fit_combo;
+    QSlider* frame_rate_slider;
+    QLabel* frame_rate_value_label;
     QCheckBox* show_cpu_temp;
     QCheckBox* show_cpu_load;
     QCheckBox* show_gpu_temp;
     QCheckBox* show_gpu_load;
+    QCheckBox* show_ram;
+    QCheckBox* show_gpu_memory;
     QCheckBox* show_clock;
     QCheckBox* rotate_180_checkbox;
     QCheckBox* bold_text;
@@ -113,12 +120,16 @@ private:
     bool output_dirty;
     bool animated;
     QString last_overlay_text;
+    QSize last_preview_size;
+    QString last_device_status;
     QImage composed_frame;
     WonderVisionDevice device;
     std::atomic<bool> sensor_stop;
     std::atomic<bool> refresh_diagnostics_requested;
     std::atomic<bool> diagnostics_updated;
     std::thread sensor_thread;
+    std::condition_variable sensor_condition;
+    std::mutex sensor_wait_mutex;
     mutable std::mutex sensor_mutex;
     ThermalrightSystemMetrics metrics;
     QSystemTrayIcon* tray_icon;
