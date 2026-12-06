@@ -5,6 +5,7 @@
 #include <wbemidl.h>
 #include <oleauto.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 
 #include <algorithm>
 #include <chrono>
@@ -384,3 +385,4 @@ bool BuiltInDiagnosticsReader::TryRead(ThermalrightSystemMetrics& metrics)
     return metrics.cpu_temp_valid || metrics.cpu_load_valid || metrics.gpu_temp_valid || metrics.gpu_load_valid
         || metrics.ram_valid || metrics.gpu_memory_valid;
 }
+
