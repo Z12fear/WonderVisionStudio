@@ -14,6 +14,7 @@
 #include "BuiltInDiagnosticsReader.h"
 #include "ThermalrightSystemMetrics.h"
 #include "WonderVisionDevice.h"
+#include "AsrockRgbController.h"
 
 class QCheckBox;
 class QCloseEvent;
@@ -107,6 +108,11 @@ private:
     QColor overlay_text_color;
     QColor overlay_background_color;
     QColor overlay_outline_color;
+    QLabel* rgb_status_label = nullptr;
+    QPushButton* rgb_color_button = nullptr;
+    QLabel* rgb_color_hex_label = nullptr;
+    QColor rgb_selected_color = QColor(35, 150, 255);
+    AsrockRgbController rgb_controller;
     QTimer* ui_timer;
 
     std::unique_ptr<QImageReader> reader;

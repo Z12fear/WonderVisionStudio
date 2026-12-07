@@ -14,6 +14,9 @@ In Display > Image, use Target FPS to select 1 to 20 frames per second. It start
 START WITH WINDOWS AND THE SYSTEM TRAY
 The Display tab can start the screen when you sign in. The app starts minimized to the tray; use the tray icon to reopen or quit it. Leave the extracted folder in place if you enable startup.
 
+MOTHERBOARD LIGHTING
+The Lighting tab can set a static color for a supported ASRock Polychrome v3 ARGB lighting group connected through the motherboard-sync cable. It is separate from the Mjolnir LCD display. The plain ARCTIC P12 Pro has no LEDs. The optional feature uses the signed PawnIO driver; select Install one-time driver in the app. The official installer is hash-checked before Windows shows its approval prompt. OpenRGB and ASRock Polychrome are not required.
+
 TROUBLESHOOTING
 If Windows says a Visual C++ runtime is missing, run vc_redist.x64.exe in this folder.
 The app needs the Mjolnir Vision display connected over USB. Close other software that is using it.

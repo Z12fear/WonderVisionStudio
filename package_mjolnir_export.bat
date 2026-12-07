@@ -13,6 +13,16 @@ if not exist "%APP_SOURCE%\MjolnirVisionStudio.exe" (
 if not exist "%APP_ROOT%" mkdir "%APP_ROOT%"
 copy /Y "%APP_SOURCE%\*.exe" "%APP_ROOT%\" >nul || goto :error
 copy /Y "%APP_SOURCE%\*.dll" "%APP_ROOT%\" >nul || goto :error
+if not exist "%ROOT%modules\SmbusI801.bin" (
+    echo Missing signed Intel SMBus module. Run setup_rgb_dependencies.ps1 first.
+    exit /b 1
+)
+if not exist "%APP_ROOT%\modules" mkdir "%APP_ROOT%\modules"
+copy /Y "%ROOT%modules\SmbusI801.bin" "%APP_ROOT%\modules\" >nul || goto :error
+if not exist "%APP_ROOT%\licenses" mkdir "%APP_ROOT%\licenses"
+copy /Y "%ROOT%third_party\PawnIO.Modules\COPYING" "%APP_ROOT%\licenses\PawnIO.Modules-COPYING.txt" >nul || goto :error
+copy /Y "%ROOT%third_party\PawnIO.Modules\SmbusI801.p" "%APP_ROOT%\licenses\SmbusI801.p" >nul || goto :error
+copy /Y "%ROOT%third_party\PawnIO.Modules\NOTICE.txt" "%APP_ROOT%\licenses\PawnIO.Modules-NOTICE.txt" >nul || goto :error
 for %%D in (iconengines imageformats platforms styles) do (
     if exist "%APP_SOURCE%\%%D" (
         xcopy "%APP_SOURCE%\%%D" "%APP_ROOT%\%%D\" /E /I /Y >nul

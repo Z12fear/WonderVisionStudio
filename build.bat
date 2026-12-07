@@ -9,14 +9,13 @@ set "APP_DIR=release_export4"
 call "%VCVARS%" || goto :error
 set "PATH=%QTDIR%\bin;%PATH%"
 cd /d "%~dp0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_rgb_dependencies.ps1" || goto :error
 
 REM Keep previous build folders intact; Windows may have locked them.
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 cd "%BUILD_DIR%"
 
-if not exist Makefile.Release (
-    qmake "CONFIG+=release" ..\WonderVisionStudio.pro || goto :error
-)
+qmake "CONFIG+=release" ..\WonderVisionStudio.pro || goto :error
 if not exist "%APP_DIR%" mkdir "%APP_DIR%"
 nmake -f Makefile.Release release\WonderVisionStudio.exe DESTDIR_TARGET=%APP_DIR%\WonderVisionStudio.exe || goto :error
 "%QTDIR%\bin\windeployqt.exe" --release --no-translations %APP_DIR%\WonderVisionStudio.exe || goto :error

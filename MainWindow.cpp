@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AsrockRgbController.h"
 
 #include <chrono>
 
@@ -399,6 +400,48 @@ void MainWindow::BuildUi()
     sensors_page_layout->addWidget(sensors_group);
     sensors_page_layout->addStretch();
     tabs->addTab(sensors_page, QStringLiteral("Diagnostics"));
+
+    QSettings lighting_settings;
+    rgb_selected_color = QColor(lighting_settings.value(QStringLiteral("Lighting/ARGBColor"), QStringLiteral("#2396FF")).toString());
+    if(!rgb_selected_color.isValid()) rgb_selected_color = QColor(35, 150, 255);
+    QWidget* lighting_page = new QWidget(tabs);
+    QVBoxLayout* lighting_page_layout = new QVBoxLayout(lighting_page);
+    QGroupBox* lighting_group = new QGroupBox(QStringLiteral("Motherboard ARGB lighting"), lighting_page);
+    QVBoxLayout* lighting_layout = new QVBoxLayout(lighting_group);
+    rgb_status_label = new QLabel(rgb_controller.DriverStatus(), lighting_group);
+    rgb_status_label->setObjectName(QStringLiteral("mutedLabel"));
+    rgb_status_label->setWordWrap(true);
+    lighting_layout->addWidget(rgb_status_label);
+    QLabel* lighting_help = new QLabel(QStringLiteral(
+        "This controls the ASRock addressable-lighting group used by your motherboard-synced Thermalright hub. "
+        "The Mjolnir LCD is a separate USB device. Devices in the same lighting group share the selected color. "
+        "Plain ARCTIC P12 Pro fans have no LEDs; an A-RGB model would follow the motherboard lighting group."), lighting_group);
+    lighting_help->setObjectName(QStringLiteral("mutedLabel"));
+    lighting_help->setWordWrap(true);
+    lighting_layout->addWidget(lighting_help);
+    QHBoxLayout* lighting_setup_row = new QHBoxLayout();
+    QPushButton* lighting_check_button = new QPushButton(QStringLiteral("Check controller"), lighting_group);
+    lighting_check_button->setObjectName(QStringLiteral("secondaryButton"));
+    QPushButton* lighting_install_button = new QPushButton(QStringLiteral("Install one-time driver..."), lighting_group);
+    lighting_install_button->setObjectName(QStringLiteral("secondaryButton"));
+    lighting_setup_row->addWidget(lighting_check_button);
+    lighting_setup_row->addWidget(lighting_install_button);
+    lighting_layout->addLayout(lighting_setup_row);
+    QGroupBox* color_group = new QGroupBox(QStringLiteral("Static color"), lighting_page);
+    QFormLayout* color_form = new QFormLayout(color_group);
+    rgb_color_button = new QPushButton(QStringLiteral("Choose color..."), color_group);
+    rgb_color_button->setObjectName(QStringLiteral("secondaryButton"));
+    UpdateColorButton(rgb_color_button, rgb_selected_color);
+    rgb_color_hex_label = new QLabel(rgb_selected_color.name(QColor::HexRgb).toUpper(), color_group);
+    color_form->addRow(QStringLiteral("Color"), rgb_color_button);
+    color_form->addRow(QStringLiteral("Hex"), rgb_color_hex_label);
+    QPushButton* lighting_apply_button = new QPushButton(QStringLiteral("Apply to motherboard ARGB"), color_group);
+    color_form->addRow(QString(), lighting_apply_button);
+    lighting_page_layout->addWidget(lighting_group);
+    lighting_page_layout->addWidget(color_group);
+    lighting_page_layout->addStretch();
+    tabs->addTab(lighting_page, QStringLiteral("Lighting"));
+
     controls_layout->addWidget(tabs, 1);
     controls_scroll->setWidget(controls);
 
@@ -417,6 +460,34 @@ void MainWindow::BuildUi()
     connect(start_button, &QPushButton::clicked, this, &MainWindow::StartScreen);
     connect(stop_button, &QPushButton::clicked, this, &MainWindow::StopScreen);
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::RefreshDiagnostics);
+    connect(&rgb_controller, &AsrockRgbController::statusChanged, this, [this](const QString& status)
+    {
+        if(rgb_status_label) rgb_status_label->setText(status);
+    });
+    connect(lighting_check_button, &QPushButton::clicked, this, [this]()
+    {
+        rgb_status_label->setText(rgb_controller.CheckController());
+    });
+    connect(lighting_install_button, &QPushButton::clicked, this, [this]()
+    {
+        rgb_controller.InstallDriver();
+    });
+    connect(rgb_color_button, &QPushButton::clicked, this, [this]()
+    {
+        const QColor chosen = QColorDialog::getColor(rgb_selected_color, this, QStringLiteral("Choose ARGB color"));
+        if(!chosen.isValid()) return;
+        rgb_selected_color = chosen;
+        UpdateColorButton(rgb_color_button, rgb_selected_color);
+        rgb_color_hex_label->setText(rgb_selected_color.name(QColor::HexRgb).toUpper());
+        QSettings settings;
+        settings.setValue(QStringLiteral("Lighting/ARGBColor"), rgb_selected_color.name(QColor::HexRgb));
+    });
+    connect(lighting_apply_button, &QPushButton::clicked, this, [this]()
+    {
+        QString status;
+        rgb_controller.ApplyStaticColor(rgb_selected_color, &status);
+        rgb_status_label->setText(status);
+    });
     connect(save_config_button, &QPushButton::clicked, this, &MainWindow::SaveConfiguration);
     connect(load_config_button, &QPushButton::clicked, this, &MainWindow::LoadConfiguration);
     connect(start_with_windows_checkbox, &QCheckBox::toggled, this, &MainWindow::OnStartWithWindowsChanged);

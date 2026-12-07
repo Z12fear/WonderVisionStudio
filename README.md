@@ -20,6 +20,14 @@ In **Display → On-screen diagnostics**, turn CPU temperature, CPU usage, GPU t
 
 Use **Display → Image → Target FPS** to set the display update rate from 1 to 20 FPS. It starts at 5 FPS to reduce USB traffic and image encoding; raise it for smoother animations. The preview also skips redraws when its image has not changed, and CPU temperature polling is cached between slower firmware queries.
 
+## Optional motherboard lighting
+
+The Lighting tab can set a static color on a supported ASRock Polychrome v3 addressable-lighting group. This follows the motherboard-sync connection from the Thermalright fan hub; it does not control the Mjolnir LCD over USB or the fan motor speeds. Devices connected to that motherboard lighting group share the effect. Plain ARCTIC P12 Pro fans have no LEDs; an A-RGB fan model would follow the same motherboard group.
+
+The lighting feature uses the signed PawnIO driver and signed Intel SMBus module. The app does not require OpenRGB or ASRock Polychrome to run. Select **Install one-time driver...** in Lighting to download the official PawnIO Setup 2.2.0 installer from GitHub. The app verifies SHA-256 1f519a22e47187f70a1379a48ca604981c4fc694f4e65b734aaa74a9fba3032 before launching the installer with a Windows approval prompt. Some systems may also require running the app as administrator when applying a color. The app only sends color changes after it detects the supported firmware at SMBus address 0x6A; it does not update controller firmware.
+
+ASRock B660M-C documentation lists 5 V addressable LED headers. See the [official board manual](https://download.asrock.com/Manual/B660M-C.pdf).
+
 ## Build on Windows
 
 Install Qt 5.15.0 MSVC 2019 64-bit and Visual Studio Build Tools 2022 with the C++ build tools. The batch file uses their default install locations. In PowerShell, from the repository folder, run:

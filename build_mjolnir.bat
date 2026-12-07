@@ -15,6 +15,7 @@ if not exist "%QTDIR%\bin\qmake.exe" goto :missing_qt
 call "%VCVARS%" || goto :error
 set "PATH=%QTDIR%\bin;%PATH%"
 cd /d "%ROOT%" || goto :error
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%setup_rgb_dependencies.ps1" || goto :error
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 cd /d "%BUILD_DIR%" || goto :error
 

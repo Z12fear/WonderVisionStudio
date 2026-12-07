@@ -1,0 +1,6 @@
+PawnIO.Modules: SmbusI801 module
+Copyright (C) 2025 Steve-Tech
+License: GNU LGPL version 2.1 or later
+Source: https://github.com/namazso/PawnIO.Modules/tree/0.2.12
+Signed module release: https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12
+The build script downloads the official release archive and checks its SHA-256 before packaging the signed SmbusI801.bin. The corresponding module source and LGPL license are included in this folder.
