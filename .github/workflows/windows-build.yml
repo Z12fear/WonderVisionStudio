@@ -1,0 +1,44 @@
+name: Build Wonder Vision Studio
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release:
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Qt 5.15.2 (MSVC 2019)
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '5.15.2'
+          host: windows
+          target: desktop
+          arch: win64_msvc2019_64
+          cache: true
+
+      - name: Build and package
+        shell: powershell
+        run: |
+          $env:QTDIR = $env:QT_ROOT_DIR
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio locator was not found.' }
+          $env:VCVARS = & $vswhere -latest -products '*' -find 'VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1
+          if (!$env:VCVARS) { throw 'The Visual Studio C++ build tools were not found.' }
+          .\build.bat
+
+      - name: Upload portable Windows build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: WonderVisionStudio-Windows-x64
+          path: WonderVisionStudio_Export.zip
+          if-no-files-found: error
+          retention-days: 14

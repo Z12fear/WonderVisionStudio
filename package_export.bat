@@ -12,6 +12,9 @@ if not exist "%APP_SOURCE%\WonderVisionStudio.exe" (
     exit /b 1
 )
 
+if exist "%EXPORT_ROOT%" (
+    rmdir /S /Q "%EXPORT_ROOT%" || goto :error
+)
 if not exist "%APP_ROOT%" mkdir "%APP_ROOT%"
 copy /Y "%APP_SOURCE%\*.exe" "%APP_ROOT%\" >nul || goto :error
 copy /Y "%APP_SOURCE%\*.dll" "%APP_ROOT%\" >nul || goto :error

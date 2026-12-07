@@ -86,6 +86,12 @@ void WonderVisionDevice::SetFrame(const QImage& frame)
     }
     frame_cv.notify_one();
 }
+void WonderVisionDevice::SetFrameRate(int frames_per_second)
+{
+    frame_rate_fps = std::clamp(frames_per_second, 1, 20);
+    frame_cv.notify_one();
+}
+
 
 QString WonderVisionDevice::Status() const
 {
@@ -351,7 +357,8 @@ void WonderVisionDevice::Run()
     // The Wonder Vision stays stable with 1600x720 frames. Refresh at up to
     // 10 FPS so animated media and sensor overlays update smoothly without
     // returning to the much heavier native-resolution transfer.
-    constexpr auto FRAME_COOLDOWN = std::chrono::milliseconds(100);
+    // The UI selects the stream ceiling; 5 FPS is the low-impact default.
+
     while(!stop_requested)
     {
         QImage frame;
@@ -370,7 +377,8 @@ void WonderVisionDevice::Run()
             break;
         }
         std::unique_lock<std::mutex> lock(mutex);
-        frame_cv.wait_for(lock, FRAME_COOLDOWN, [this]() { return stop_requested.load(); });
+        const int target_fps = std::clamp(frame_rate_fps.load(), 1, 20);
+        frame_cv.wait_for(lock, std::chrono::milliseconds(1000 / target_fps), [this]() { return stop_requested.load(); });
     }
     Close();
 }

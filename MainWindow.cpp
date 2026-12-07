@@ -22,10 +22,11 @@
 #include <QFont>
 #include <QFontComboBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QMenu>
 #include <QMovie>
 #include <QMessageBox>
@@ -35,9 +36,7 @@
 #include <QPlainTextEdit>
 #include <QPixmap>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScrollArea>
-#include <QSaveFile>
 #include <QSlider>
 #include <QSizePolicy>
 #include <QSplitter>
@@ -47,125 +46,35 @@
 #include <QSystemTrayIcon>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTransform>
 #include <QTimer>
 #include <QTabWidget>
 #include <QVBoxLayout>
-#include <QXmlStreamReader>
 
 namespace
 {
-    struct MainWindowSearch
-    {
-        DWORD process_id;
-        HWND window;
-    };
-
-    BOOL CALLBACK FindProcessMainWindow(HWND window, LPARAM parameter)
-    {
-        auto* search = reinterpret_cast<MainWindowSearch*>(parameter);
-        DWORD process_id = 0;
-        GetWindowThreadProcessId(window, &process_id);
-        if(process_id == search->process_id && IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr)
-        {
-            search->window = window;
-            return FALSE;
-        }
-        return TRUE;
-    }
-
-    bool SetLhmStartupSetting(QString& xml, const QString& key, const QString& value)
-    {
-        const QString escaped_key = QRegularExpression::escape(key);
-        const QRegularExpression setting_tag(QStringLiteral("<add\\b(?=[^>]*\\bkey\\s*=\\s*['\\\"]%1['\\\"])[^>]*?/?\\s*>")
-            .arg(escaped_key), QRegularExpression::CaseInsensitiveOption);
-        const QRegularExpressionMatch match = setting_tag.match(xml);
-        if(match.hasMatch())
-        {
-            QString tag = match.captured();
-            const QRegularExpression value_attribute(QStringLiteral("\\s+value\\s*=\\s*(\"[^\"]*\"|'[^']*')"), QRegularExpression::CaseInsensitiveOption);
-            if(value_attribute.match(tag).hasMatch())
-            {
-                tag.replace(value_attribute, QStringLiteral(" value=\"%1\"").arg(value));
-            }
-            else
-            {
-                const int insert_at = tag.lastIndexOf(QStringLiteral("/>")) >= 0
-                    ? tag.lastIndexOf(QStringLiteral("/>")) : tag.lastIndexOf(QLatin1Char('>'));
-                if(insert_at < 0) return false;
-                tag.insert(insert_at, QStringLiteral(" value=\"%1\"").arg(value));
-            }
-            xml.replace(match.capturedStart(), match.capturedLength(), tag);
-            return true;
-        }
-
-        const QString new_setting = QStringLiteral("<add key=\"%1\" value=\"%2\" />").arg(key, value);
-        const int settings_end = xml.indexOf(QStringLiteral("</appSettings>"), 0, Qt::CaseInsensitive);
-        if(settings_end >= 0)
-        {
-            xml.insert(settings_end, new_setting);
-            return true;
-        }
-
-        const int config_end = xml.indexOf(QStringLiteral("</configuration>"), 0, Qt::CaseInsensitive);
-        if(config_end < 0) return false;
-        xml.insert(config_end, QStringLiteral("<appSettings>%1</appSettings>").arg(new_setting));
-        return true;
-    }
-
-    bool PrepareLhmForTrayAndSensors(const QString& executable, QString& error)
-    {
-        const QString config_path = QDir(QFileInfo(executable).absolutePath()).filePath(QStringLiteral("LibreHardwareMonitor.config"));
-        QString xml = QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?><configuration><appSettings></appSettings></configuration>");
-        QFile existing_config(config_path);
-        if(existing_config.exists())
-        {
-            if(!existing_config.open(QIODevice::ReadOnly))
-            {
-                error = QStringLiteral("Could not read Libre Hardware Monitor's settings file.");
-                return false;
-            }
-            xml = QString::fromUtf8(existing_config.readAll());
-        }
-
-        if(!SetLhmStartupSetting(xml, QStringLiteral("startMinMenuItem"), QStringLiteral("true"))
-            || !SetLhmStartupSetting(xml, QStringLiteral("minTrayMenuItem"), QStringLiteral("true"))
-            || !SetLhmStartupSetting(xml, QStringLiteral("runWebServerMenuItem"), QStringLiteral("true")))
-        {
-            error = QStringLiteral("Libre Hardware Monitor's settings file has an unexpected format; it was left unchanged.");
-            return false;
-        }
-
-        QXmlStreamReader validator(xml);
-        while(!validator.atEnd()) validator.readNext();
-        if(validator.hasError())
-        {
-            error = QStringLiteral("Libre Hardware Monitor's settings file is not valid XML; it was left unchanged.");
-            return false;
-        }
-
-        QSaveFile output(config_path);
-        const QByteArray bytes = xml.toUtf8();
-        if(!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
-        {
-            error = QStringLiteral("Could not save Libre Hardware Monitor's tray settings. Check that its folder is writable.");
-            return false;
-        }
-        return true;
-    }
-
     QString Metric(int value, bool valid, const QString& suffix)
     {
         return valid ? QString::number(value) + suffix : QStringLiteral("--") + suffix;
     }
-}
 
+    QString MemoryMetric(unsigned long long used_bytes, unsigned long long total_bytes, bool valid)
+    {
+        if(!valid || total_bytes == 0) return QStringLiteral("--");
+        constexpr double bytes_per_gb = 1024.0 * 1024.0 * 1024.0;
+        return QStringLiteral("%1 / %2 GB")
+            .arg(static_cast<double>(used_bytes) / bytes_per_gb, 0, 'f', 1)
+            .arg(static_cast<double>(total_bytes) / bytes_per_gb, 0, 'f', 1);
+    }
+}
 MainWindow::MainWindow(bool start_screen_on_launch, bool start_minimized_to_tray, QWidget* parent)
     : QMainWindow(parent), preview(nullptr), preview_image(nullptr), media_name(nullptr),
-      sensor_status(nullptr), device_status(nullptr), start_button(nullptr), stop_button(nullptr),
+      sensor_status(nullptr), cpu_temp_value(nullptr), cpu_load_value(nullptr), gpu_temp_value(nullptr), gpu_load_value(nullptr),
+      ram_usage_value(nullptr), gpu_memory_value(nullptr),
+      device_status(nullptr), start_button(nullptr), stop_button(nullptr),
       save_config_button(nullptr), load_config_button(nullptr), start_with_windows_checkbox(nullptr),
-      cpu_temp_combo(nullptr), cpu_load_combo(nullptr), gpu_temp_combo(nullptr), gpu_load_combo(nullptr),
-      fit_combo(nullptr), show_cpu_temp(nullptr), show_cpu_load(nullptr),
-      show_gpu_temp(nullptr), show_gpu_load(nullptr), show_clock(nullptr), bold_text(nullptr), italic_text(nullptr),
+      fit_combo(nullptr), frame_rate_slider(nullptr), frame_rate_value_label(nullptr), show_cpu_temp(nullptr), show_cpu_load(nullptr),
+      show_gpu_temp(nullptr), show_gpu_load(nullptr), show_ram(nullptr), show_gpu_memory(nullptr), show_clock(nullptr), rotate_180_checkbox(nullptr), bold_text(nullptr), italic_text(nullptr),
       outline_text(nullptr),
       font_size_slider(nullptr), text_x_slider(nullptr), text_y_slider(nullptr), background_opacity_slider(nullptr),
       outline_width_slider(nullptr), corner_radius_slider(nullptr), text_padding_slider(nullptr),
@@ -174,16 +83,38 @@ MainWindow::MainWindow(bool start_screen_on_launch, bool start_minimized_to_tray
       text_alignment_combo(nullptr), overlay_text_color(Qt::white), overlay_background_color(0, 0, 0),
       overlay_outline_color(Qt::black),
       ui_timer(nullptr), movie(nullptr), media_scale_dirty(true), output_dirty(true), animated(false), sensor_stop(false),
-      refresh_sensors_requested(true), sensor_catalog_updated(false), sensor_catalog_ok(false),
-      browse_lhm_button(nullptr), launch_lhm_with_app_checkbox(nullptr), lhm_path_edit(nullptr), tray_icon(nullptr),
+      refresh_diagnostics_requested(true), diagnostics_updated(false),
+      tray_icon(nullptr),
       startup_retry_timer(nullptr), startup_retry_count(0), startup_screen_pending(false), quit_requested(false)
 {
     setWindowTitle(QStringLiteral("Wonder Vision Studio"));
-    resize(1120, 760);
+    resize(1180, 800);
+    setStyleSheet(QStringLiteral(
+        "QMainWindow, QWidget { background: #0b1220; color: #e7edf6; font-family: 'Segoe UI'; font-size: 9pt; }"
+        "QGroupBox { background: #111b2b; border: 1px solid #263750; border-radius: 9px; margin-top: 14px; padding: 12px 10px 10px 10px; font-weight: 600; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; color: #c8d6e9; }"
+        "QPushButton { background: #2169d5; color: #ffffff; border: 1px solid #347be4; border-radius: 6px; padding: 8px 12px; font-weight: 600; }"
+        "QPushButton:hover { background: #2b78eb; } QPushButton:pressed { background: #174da5; } QPushButton:disabled { background: #202d40; color: #77869b; border-color: #2a394d; }"
+        "QPushButton#secondaryButton { background: #1a273a; border-color: #334760; color: #d5e1f0; } QPushButton#secondaryButton:hover { background: #24364e; }"
+        "QPushButton#stopButton { background: #752f3a; border-color: #a24753; } QPushButton#stopButton:hover { background: #8f3948; }"
+        "QTabWidget::pane { background: #0e1726; border: 1px solid #263750; border-radius: 7px; top: -1px; }"
+        "QTabBar::tab { background: #111b2b; color: #aabbd0; padding: 9px 14px; margin-right: 3px; border: 1px solid #24344b; border-bottom: 0; border-top-left-radius: 6px; border-top-right-radius: 6px; }"
+        "QTabBar::tab:selected { background: #1c2b40; color: #ffffff; } QTabBar::tab:hover { color: #ffffff; }"
+        "QComboBox, QFontComboBox, QPlainTextEdit { background: #0b1422; border: 1px solid #30435c; border-radius: 5px; padding: 6px; selection-background-color: #2169d5; }"
+        "QComboBox QAbstractItemView { background: #111b2b; border: 1px solid #30435c; selection-background-color: #2169d5; }"
+        "QCheckBox { spacing: 9px; padding: 3px 1px; } QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #52657e; border-radius: 4px; background: #0b1422; }"
+        "QCheckBox::indicator:checked { background: #2169d5; border-color: #4e91f5; } QCheckBox::indicator:hover { border-color: #70a7fa; }"
+        "QSlider::groove:horizontal { height: 4px; background: #263750; border-radius: 2px; } QSlider::sub-page:horizontal { background: #347be4; border-radius: 2px; } QSlider::handle:horizontal { background: #e7edf6; border: 2px solid #347be4; width: 13px; margin: -6px 0; border-radius: 7px; }"
+        "QScrollArea { border: none; background: transparent; } QScrollBar:vertical { background: #0b1220; width: 10px; margin: 2px; } QScrollBar::handle:vertical { background: #354963; min-height: 24px; border-radius: 4px; } QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QStatusBar { background: #0a101c; color: #9fb0c5; border-top: 1px solid #1f2e43; }"
+        "QLabel#mutedLabel { color: #9aabc1; font-weight: 400; } QFrame#metricCard { background: #0d1726; border: 1px solid #263750; border-radius: 8px; }"
+        "QLabel#metricValue { color: #f0f5fb; font-size: 17pt; font-weight: 700; }"
+        "QSplitter::handle { background: #18263a; width: 5px; }"));
     BuildUi();
 
     ui_timer = new QTimer(this);
-    ui_timer->setInterval(50);
+    ui_timer->setInterval(qMax(50, 1000 / frame_rate_slider->value()));
+    device.SetFrameRate(frame_rate_slider->value());
     connect(ui_timer, &QTimer::timeout, this, &MainWindow::Tick);
     ui_timer->start();
 
@@ -193,17 +124,8 @@ MainWindow::MainWindow(bool start_screen_on_launch, bool start_minimized_to_tray
 
     LoadLastConfiguration();
     RefreshStartupRegistration();
-    if(launch_lhm_with_app_checkbox->isChecked() && QFileInfo(lhm_path_edit->text()).isFile())
-    {
-        if(!UpdateLhmStartupRegistration(true))
-            SetUiStatus(QStringLiteral("Could not enable Libre Hardware Monitor startup."));
-    }
     sensor_thread = std::thread(&MainWindow::SensorLoop, this);
     statusBar()->showMessage(QStringLiteral("Open an image or GIF to begin."));
-    if(launch_lhm_with_app_checkbox->isChecked())
-    {
-        QTimer::singleShot(1200, this, &MainWindow::LaunchLhm);
-    }
     if(start_screen_on_launch)
     {
         QTimer::singleShot(1800, this, [this]()
@@ -228,6 +150,7 @@ MainWindow::~MainWindow()
 {
     device.Stop();
     sensor_stop = true;
+    sensor_condition.notify_all();
     if(sensor_thread.joinable())
     {
         sensor_thread.join();
@@ -238,12 +161,18 @@ void MainWindow::BuildUi()
 {
     QWidget* central = new QWidget(this);
     QHBoxLayout* root = new QHBoxLayout(central);
+    root->setContentsMargins(14, 14, 14, 10);
+    root->setSpacing(14);
     QSplitter* splitter = new QSplitter(Qt::Horizontal, central);
 
     preview = new QWidget(splitter);
     QVBoxLayout* preview_layout = new QVBoxLayout(preview);
+    preview_layout->setContentsMargins(0, 0, 0, 0);
+    preview_layout->setSpacing(10);
     QHBoxLayout* file_row = new QHBoxLayout();
+    file_row->setSpacing(10);
     QPushButton* open_button = new QPushButton(QStringLiteral("Open Image / GIF..."), preview);
+    open_button->setObjectName(QStringLiteral("secondaryButton"));
     media_name = new QLabel(QStringLiteral("No file selected"), preview);
     media_name->setWordWrap(true);
     file_row->addWidget(open_button);
@@ -254,15 +183,17 @@ void MainWindow::BuildUi()
     preview_image->setMinimumSize(540, 300);
     preview_image->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     preview_image->setAlignment(Qt::AlignCenter);
-    preview_image->setStyleSheet(QStringLiteral("QLabel { background: #090d14; border: 1px solid #344152; color: #aab7c8; }"));
+    preview_image->setStyleSheet(QStringLiteral("QLabel { background: #070d17; border: 1px solid #2c3e56; border-radius: 8px; color: #9aabc1; }"));
     preview_image->setText(QStringLiteral("Your screen preview will appear here"));
     preview_layout->addWidget(preview_image, 1);
 
     QScrollArea* controls_scroll = new QScrollArea(splitter);
     controls_scroll->setWidgetResizable(true);
     QWidget* controls = new QWidget(controls_scroll);
-    controls->setMinimumWidth(325);
+    controls->setMinimumWidth(350);
     QVBoxLayout* controls_layout = new QVBoxLayout(controls);
+    controls_layout->setContentsMargins(2, 2, 4, 2);
+    controls_layout->setSpacing(10);
 
     QGroupBox* device_group = new QGroupBox(QStringLiteral("Wonder Vision"), controls);
     QVBoxLayout* device_layout = new QVBoxLayout(device_group);
@@ -272,6 +203,7 @@ void MainWindow::BuildUi()
     QHBoxLayout* device_buttons = new QHBoxLayout();
     start_button = new QPushButton(QStringLiteral("Start Screen"), device_group);
     stop_button = new QPushButton(QStringLiteral("Stop"), device_group);
+    stop_button->setObjectName(QStringLiteral("stopButton"));
     stop_button->setEnabled(false);
     device_buttons->addWidget(start_button);
     device_buttons->addWidget(stop_button);
@@ -279,6 +211,8 @@ void MainWindow::BuildUi()
     QHBoxLayout* config_buttons = new QHBoxLayout();
     save_config_button = new QPushButton(QStringLiteral("Save Config..."), device_group);
     load_config_button = new QPushButton(QStringLiteral("Load Config..."), device_group);
+    save_config_button->setObjectName(QStringLiteral("secondaryButton"));
+    load_config_button->setObjectName(QStringLiteral("secondaryButton"));
     config_buttons->addWidget(save_config_button);
     config_buttons->addWidget(load_config_button);
     device_layout->addLayout(config_buttons);
@@ -288,23 +222,39 @@ void MainWindow::BuildUi()
 
     QWidget* display_page = new QWidget(tabs);
     QVBoxLayout* display_layout = new QVBoxLayout(display_page);
-    QGroupBox* items_group = new QGroupBox(QStringLiteral("Show on screen"), display_page);
+    QGroupBox* items_group = new QGroupBox(QStringLiteral("On-screen diagnostics"), display_page);
     QVBoxLayout* items_layout = new QVBoxLayout(items_group);
-    show_cpu_temp = new QCheckBox(QStringLiteral("CPU temperature"), items_group);
-    show_cpu_load = new QCheckBox(QStringLiteral("CPU load"), items_group);
-    show_gpu_temp = new QCheckBox(QStringLiteral("GPU temperature"), items_group);
-    show_gpu_load = new QCheckBox(QStringLiteral("GPU load"), items_group);
-    show_clock = new QCheckBox(QStringLiteral("Clock"), items_group);
+    show_cpu_temp = new QCheckBox(QStringLiteral("Show CPU temperature"), items_group);
+    show_cpu_load = new QCheckBox(QStringLiteral("Show CPU usage"), items_group);
+    show_gpu_temp = new QCheckBox(QStringLiteral("Show GPU temperature"), items_group);
+    show_gpu_load = new QCheckBox(QStringLiteral("Show GPU load"), items_group);
+    show_ram = new QCheckBox(QStringLiteral("Show RAM usage"), items_group);
+    show_gpu_memory = new QCheckBox(QStringLiteral("Show GPU memory"), items_group);
+    show_clock = new QCheckBox(QStringLiteral("Show clock"), items_group);
+    rotate_180_checkbox = new QCheckBox(QStringLiteral("Rotate 180 degrees (image + stats)"), items_group);
+
     show_cpu_temp->setChecked(true);
     show_cpu_load->setChecked(true);
     show_gpu_temp->setChecked(true);
     show_gpu_load->setChecked(true);
+    show_ram->setChecked(false);
+    show_gpu_memory->setChecked(false);
     show_clock->setChecked(true);
+    rotate_180_checkbox->setChecked(false);
+    show_cpu_temp->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
+    show_cpu_load->setToolTip(QStringLiteral("Toggle CPU usage on or off independently."));
+    show_gpu_temp->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
+    show_gpu_load->setToolTip(QStringLiteral("Toggle this diagnostic on or off independently."));
+    show_ram->setToolTip(QStringLiteral("Optionally include used and total system memory in the display overlay."));
+    show_gpu_memory->setToolTip(QStringLiteral("Optionally include used and total graphics memory in the display overlay."));
     items_layout->addWidget(show_cpu_temp);
     items_layout->addWidget(show_cpu_load);
     items_layout->addWidget(show_gpu_temp);
     items_layout->addWidget(show_gpu_load);
+    items_layout->addWidget(show_ram);
+    items_layout->addWidget(show_gpu_memory);
     items_layout->addWidget(show_clock);
+    items_layout->addWidget(rotate_180_checkbox);
     display_layout->addWidget(items_group);
     QGroupBox* image_group = new QGroupBox(QStringLiteral("Image"), display_page);
     QFormLayout* image_form = new QFormLayout(image_group);
@@ -312,24 +262,26 @@ void MainWindow::BuildUi()
     fit_combo->addItems({QStringLiteral("Fit image"), QStringLiteral("Fill screen")});
     fit_combo->setCurrentIndex(1);
     image_form->addRow(QStringLiteral("Scale"), fit_combo);
+    frame_rate_slider = new QSlider(Qt::Horizontal, image_group);
+    frame_rate_slider->setRange(1, 20);
+    frame_rate_slider->setValue(5);
+    frame_rate_slider->setTickPosition(QSlider::TicksBelow);
+    frame_rate_slider->setTickInterval(1);
+    frame_rate_slider->setToolTip(QStringLiteral("Lower frame rates reduce USB traffic, image encoding, and display work."));
+    frame_rate_value_label = new QLabel(QStringLiteral("5 FPS"), image_group);
+    frame_rate_value_label->setMinimumWidth(52);
+    frame_rate_value_label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    QWidget* frame_rate_control = new QWidget(image_group);
+    QHBoxLayout* frame_rate_layout = new QHBoxLayout(frame_rate_control);
+    frame_rate_layout->setContentsMargins(0, 0, 0, 0);
+    frame_rate_layout->addWidget(frame_rate_slider, 1);
+    frame_rate_layout->addWidget(frame_rate_value_label);
+    image_form->addRow(QStringLiteral("Target FPS"), frame_rate_control);
     display_layout->addWidget(image_group);
     QGroupBox* startup_group = new QGroupBox(QStringLiteral("Startup"), display_page);
     QVBoxLayout* startup_layout = new QVBoxLayout(startup_group);
     start_with_windows_checkbox = new QCheckBox(QStringLiteral("Start screen when I sign in"), startup_group);
     startup_layout->addWidget(start_with_windows_checkbox);
-    launch_lhm_with_app_checkbox = new QCheckBox(QStringLiteral("Start Libre Hardware Monitor with Windows (in tray)"), startup_group);
-    startup_layout->addWidget(launch_lhm_with_app_checkbox);
-    QHBoxLayout* lhm_path_row = new QHBoxLayout();
-    lhm_path_edit = new QLineEdit(startup_group);
-    lhm_path_edit->setReadOnly(true);
-    lhm_path_edit->setPlaceholderText(QStringLiteral("Select LibreHardwareMonitor.exe"));
-    browse_lhm_button = new QPushButton(QStringLiteral("Browse..."), startup_group);
-    lhm_path_row->addWidget(lhm_path_edit, 1);
-    lhm_path_row->addWidget(browse_lhm_button);
-    startup_layout->addLayout(lhm_path_row);
-    QLabel* lhm_tray_hint = new QLabel(QStringLiteral("LHM gets its own Windows startup entry, tray settings, and sensor server. Wonder Vision can also launch it when opened."), startup_group);
-    lhm_tray_hint->setWordWrap(true);
-    startup_layout->addWidget(lhm_tray_hint);
     display_layout->addWidget(startup_group);
     display_layout->addStretch();
     tabs->addTab(display_page, QStringLiteral("Display"));
@@ -394,11 +346,11 @@ void MainWindow::BuildUi()
     QGroupBox* custom_text_group = new QGroupBox(QStringLiteral("Rewrite the overlay text"), overlay_page);
     QVBoxLayout* custom_text_layout = new QVBoxLayout(custom_text_group);
     custom_text_edit = new QPlainTextEdit(custom_text_group);
-    custom_text_edit->setPlaceholderText(QStringLiteral("Example:\nCPU {cpu_temp} °C  {cpu_load}%\nGPU {gpu_temp} °C  {gpu_load}%\n{clock}"));
+    custom_text_edit->setPlaceholderText(QStringLiteral("Example:\nCPU temp {cpu_temp} C\nCPU usage {cpu_load}%\nGPU temp {gpu_temp} C  load {gpu_load}%\nRAM {ram_usage}"));
     custom_text_edit->setMaximumBlockCount(12);
     custom_text_edit->setMaximumHeight(110);
     custom_text_layout->addWidget(custom_text_edit);
-    QLabel* custom_text_help = new QLabel(QStringLiteral("Your text replaces the automatic CPU/GPU/clock lines. Leave it blank to use those lines. Tokens: {cpu_temp}, {cpu_load}, {gpu_temp}, {gpu_load}, {clock}."), custom_text_group);
+    QLabel* custom_text_help = new QLabel(QStringLiteral("Your text replaces the automatic diagnostic lines. Leave it blank to use those lines. Tokens: {cpu_temp}, {cpu_load}, {gpu_temp}, {gpu_load}, {ram_usage}, {gpu_memory}, {clock}."), custom_text_group);
     custom_text_help->setWordWrap(true);
     custom_text_layout->addWidget(custom_text_help);
     overlay_page_layout->addWidget(custom_text_group);
@@ -407,34 +359,51 @@ void MainWindow::BuildUi()
 
     QWidget* sensors_page = new QWidget(tabs);
     QVBoxLayout* sensors_page_layout = new QVBoxLayout(sensors_page);
-    QGroupBox* sensors_group = new QGroupBox(QStringLiteral("Libre Hardware Monitor"), sensors_page);
+    QGroupBox* sensors_group = new QGroupBox(QStringLiteral("Built-in hardware readings"), sensors_page);
     QVBoxLayout* sensors_layout = new QVBoxLayout(sensors_group);
-    sensor_status = new QLabel(QStringLiteral("Connecting to LHM at 127.0.0.1:8085..."), sensors_group);
+    sensor_status = new QLabel(QStringLiteral("Starting Windows and graphics-driver diagnostics..."), sensors_group);
+    sensor_status->setObjectName(QStringLiteral("mutedLabel"));
     sensor_status->setWordWrap(true);
     sensors_layout->addWidget(sensor_status);
-    QFormLayout* sensors_form = new QFormLayout();
-    cpu_temp_combo = new QComboBox(sensors_group);
-    cpu_load_combo = new QComboBox(sensors_group);
-    gpu_temp_combo = new QComboBox(sensors_group);
-    gpu_load_combo = new QComboBox(sensors_group);
-    sensors_form->addRow(QStringLiteral("CPU temp"), cpu_temp_combo);
-    sensors_form->addRow(QStringLiteral("CPU load"), cpu_load_combo);
-    sensors_form->addRow(QStringLiteral("GPU temp"), gpu_temp_combo);
-    sensors_form->addRow(QStringLiteral("GPU load"), gpu_load_combo);
-    sensors_layout->addLayout(sensors_form);
-    QPushButton* refresh_button = new QPushButton(QStringLiteral("Refresh sensors"), sensors_group);
+    QGridLayout* metrics_grid = new QGridLayout();
+    metrics_grid->setSpacing(9);
+    auto add_metric_card = [sensors_group, metrics_grid](int row, int column, const QString& title, QLabel*& value)
+    {
+        QFrame* card = new QFrame(sensors_group);
+        card->setObjectName(QStringLiteral("metricCard"));
+        QVBoxLayout* card_layout = new QVBoxLayout(card);
+        card_layout->setContentsMargins(11, 9, 11, 9);
+        card_layout->setSpacing(5);
+        QLabel* name = new QLabel(title, card);
+        name->setObjectName(QStringLiteral("mutedLabel"));
+        value = new QLabel(QStringLiteral("--"), card);
+        value->setObjectName(QStringLiteral("metricValue"));
+        card_layout->addWidget(name);
+        card_layout->addWidget(value);
+        metrics_grid->addWidget(card, row, column);
+    };
+    add_metric_card(0, 0, QStringLiteral("CPU temperature"), cpu_temp_value);
+    add_metric_card(0, 1, QStringLiteral("CPU usage"), cpu_load_value);
+    add_metric_card(1, 0, QStringLiteral("GPU temperature"), gpu_temp_value);
+    add_metric_card(1, 1, QStringLiteral("GPU load"), gpu_load_value);
+    add_metric_card(2, 0, QStringLiteral("System memory"), ram_usage_value);
+    add_metric_card(2, 1, QStringLiteral("GPU memory"), gpu_memory_value);
+    sensors_layout->addLayout(metrics_grid);
+    QLabel* diagnostics_help = new QLabel(QStringLiteral("CPU usage and RAM are read from Windows. GPU load uses the graphics driver or Windows GPU counters; NVIDIA driver telemetry adds temperature and graphics memory. CPU temperature appears only when the PC firmware exposes it to Windows."), sensors_group);
+    diagnostics_help->setObjectName(QStringLiteral("mutedLabel"));
+    diagnostics_help->setWordWrap(true);
+    sensors_layout->addWidget(diagnostics_help);
+    QPushButton* refresh_button = new QPushButton(QStringLiteral("Refresh diagnostics"), sensors_group);
+    refresh_button->setObjectName(QStringLiteral("secondaryButton"));
     sensors_layout->addWidget(refresh_button);
     sensors_page_layout->addWidget(sensors_group);
     sensors_page_layout->addStretch();
-    tabs->addTab(sensors_page, QStringLiteral("Sensors"));
+    tabs->addTab(sensors_page, QStringLiteral("Diagnostics"));
     controls_layout->addWidget(tabs, 1);
     controls_scroll->setWidget(controls);
 
     QSettings startup_settings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat);
     start_with_windows_checkbox->setChecked(startup_settings.contains(QStringLiteral("WonderVisionStudio")));
-    QSettings app_settings;
-    launch_lhm_with_app_checkbox->setChecked(app_settings.value(QStringLiteral("launchLhmWithApp"), false).toBool());
-    lhm_path_edit->setText(app_settings.value(QStringLiteral("lhmExecutablePath")).toString());
 
     splitter->addWidget(preview);
     splitter->addWidget(controls_scroll);
@@ -447,20 +416,20 @@ void MainWindow::BuildUi()
     connect(open_button, &QPushButton::clicked, this, &MainWindow::OpenMedia);
     connect(start_button, &QPushButton::clicked, this, &MainWindow::StartScreen);
     connect(stop_button, &QPushButton::clicked, this, &MainWindow::StopScreen);
-    connect(refresh_button, &QPushButton::clicked, this, &MainWindow::RefreshSensorCatalog);
+    connect(refresh_button, &QPushButton::clicked, this, &MainWindow::RefreshDiagnostics);
     connect(save_config_button, &QPushButton::clicked, this, &MainWindow::SaveConfiguration);
     connect(load_config_button, &QPushButton::clicked, this, &MainWindow::LoadConfiguration);
     connect(start_with_windows_checkbox, &QCheckBox::toggled, this, &MainWindow::OnStartWithWindowsChanged);
-    connect(launch_lhm_with_app_checkbox, &QCheckBox::toggled, this, &MainWindow::OnLaunchLhmChanged);
-    connect(browse_lhm_button, &QPushButton::clicked, this, &MainWindow::BrowseLhmExecutable);
-    connect(cpu_temp_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::OnSensorSelectionChanged);
-    connect(cpu_load_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::OnSensorSelectionChanged);
-    connect(gpu_temp_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::OnSensorSelectionChanged);
-    connect(gpu_load_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::OnSensorSelectionChanged);
     connect(fit_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]()
     {
         media_scale_dirty = true;
         output_dirty = true;
+    });
+    connect(frame_rate_slider, &QSlider::valueChanged, this, [this](int frames_per_second)
+    {
+        frame_rate_value_label->setText(QStringLiteral("%1 FPS").arg(frames_per_second));
+        device.SetFrameRate(frames_per_second);
+        if(ui_timer) ui_timer->setInterval(qMax(50, 1000 / frames_per_second));
     });
     const auto mark_output_dirty = [this]() { output_dirty = true; };
     connect(text_x_slider, &QSlider::valueChanged, this, mark_output_dirty);
@@ -513,7 +482,10 @@ void MainWindow::BuildUi()
     connect(show_cpu_load, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_gpu_temp, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_gpu_load, &QCheckBox::toggled, this, mark_output_dirty);
+    connect(show_ram, &QCheckBox::toggled, this, mark_output_dirty);
+    connect(show_gpu_memory, &QCheckBox::toggled, this, mark_output_dirty);
     connect(show_clock, &QCheckBox::toggled, this, mark_output_dirty);
+    connect(rotate_180_checkbox, &QCheckBox::toggled, this, mark_output_dirty);
 
     tray_icon = new QSystemTrayIcon(style()->standardIcon(QStyle::SP_ComputerIcon), this);
     tray_icon->setToolTip(QStringLiteral("Wonder Vision Studio"));
@@ -580,7 +552,7 @@ bool MainWindow::LoadMedia(const QString& path)
     if(animated)
     {
         QMovie* new_movie = new QMovie(path, QByteArray(), this);
-        new_movie->setCacheMode(QMovie::CacheAll);
+        new_movie->setCacheMode(QMovie::CacheNone);
         if(!new_movie->isValid())
         {
             delete new_movie;
@@ -661,18 +633,18 @@ bool MainWindow::SaveConfigurationToPath(const QString& path, bool remember_path
 {
     QSettings config(path, QSettings::IniFormat);
     config.clear();
-    config.setValue(QStringLiteral("version"), 1);
+    config.setValue(QStringLiteral("version"), 2);
     config.setValue(QStringLiteral("media/path"), media_path);
     config.setValue(QStringLiteral("display/showCpuTemperature"), show_cpu_temp->isChecked());
     config.setValue(QStringLiteral("display/showCpuLoad"), show_cpu_load->isChecked());
     config.setValue(QStringLiteral("display/showGpuTemperature"), show_gpu_temp->isChecked());
     config.setValue(QStringLiteral("display/showGpuLoad"), show_gpu_load->isChecked());
+    config.setValue(QStringLiteral("display/showRam"), show_ram->isChecked());
+    config.setValue(QStringLiteral("display/showGpuMemory"), show_gpu_memory->isChecked());
     config.setValue(QStringLiteral("display/showClock"), show_clock->isChecked());
+    config.setValue(QStringLiteral("display/rotate180"), rotate_180_checkbox->isChecked());
     config.setValue(QStringLiteral("display/fitMode"), fit_combo->currentIndex());
-    config.setValue(QStringLiteral("sensors/cpuTemperature"), cpu_temp_combo->currentData().toString());
-    config.setValue(QStringLiteral("sensors/cpuLoad"), cpu_load_combo->currentData().toString());
-    config.setValue(QStringLiteral("sensors/gpuTemperature"), gpu_temp_combo->currentData().toString());
-    config.setValue(QStringLiteral("sensors/gpuLoad"), gpu_load_combo->currentData().toString());
+    config.setValue(QStringLiteral("display/frameRateFps"), frame_rate_slider->value());
     config.setValue(QStringLiteral("overlay/x"), text_x_slider->value());
     config.setValue(QStringLiteral("overlay/y"), text_y_slider->value());
     config.setValue(QStringLiteral("overlay/size"), font_size_slider->value());
@@ -726,8 +698,12 @@ bool MainWindow::LoadConfigurationFromPath(const QString& path)
     show_cpu_load->setChecked(config.value(QStringLiteral("display/showCpuLoad"), true).toBool());
     show_gpu_temp->setChecked(config.value(QStringLiteral("display/showGpuTemperature"), true).toBool());
     show_gpu_load->setChecked(config.value(QStringLiteral("display/showGpuLoad"), true).toBool());
+    show_ram->setChecked(config.value(QStringLiteral("display/showRam"), false).toBool());
+    show_gpu_memory->setChecked(config.value(QStringLiteral("display/showGpuMemory"), false).toBool());
     show_clock->setChecked(config.value(QStringLiteral("display/showClock"), true).toBool());
+    rotate_180_checkbox->setChecked(config.value(QStringLiteral("display/rotate180"), false).toBool());
     fit_combo->setCurrentIndex(qBound(0, config.value(QStringLiteral("display/fitMode"), 1).toInt(), fit_combo->count() - 1));
+    frame_rate_slider->setValue(qBound(1, config.value(QStringLiteral("display/frameRateFps"), 5).toInt(), 20));
     text_x_slider->setValue(config.value(QStringLiteral("overlay/x"), 4).toInt());
     text_y_slider->setValue(config.value(QStringLiteral("overlay/y"), 4).toInt());
     font_size_slider->setValue(config.value(QStringLiteral("overlay/size"), 34).toInt());
@@ -751,24 +727,6 @@ bool MainWindow::LoadConfigurationFromPath(const QString& path)
     UpdateColorButton(text_color_button, overlay_text_color);
     UpdateColorButton(background_color_button, overlay_background_color);
     UpdateColorButton(outline_color_button, overlay_outline_color);
-
-    pending_cpu_temp_id = config.value(QStringLiteral("sensors/cpuTemperature")).toString();
-    pending_cpu_load_id = config.value(QStringLiteral("sensors/cpuLoad")).toString();
-    pending_gpu_temp_id = config.value(QStringLiteral("sensors/gpuTemperature")).toString();
-    pending_gpu_load_id = config.value(QStringLiteral("sensors/gpuLoad")).toString();
-    auto select_sensor = [](QComboBox* combo, const QString& id)
-    {
-        const int index = id.isEmpty() ? -1 : combo->findData(id);
-        if(index >= 0)
-        {
-            combo->setCurrentIndex(index);
-        }
-    };
-    select_sensor(cpu_temp_combo, pending_cpu_temp_id);
-    select_sensor(cpu_load_combo, pending_cpu_load_id);
-    select_sensor(gpu_temp_combo, pending_gpu_temp_id);
-    select_sensor(gpu_load_combo, pending_gpu_load_id);
-    OnSensorSelectionChanged();
 
     if(movie)
     {
@@ -857,141 +815,6 @@ void MainWindow::RefreshStartupRegistration()
     startup_settings.sync();
 }
 
-void MainWindow::OnLaunchLhmChanged(bool enabled)
-{
-    if(enabled && !QFileInfo(lhm_path_edit->text()).isFile())
-    {
-        const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Choose Libre Hardware Monitor"),
-            lhm_path_edit->text(), QStringLiteral("Libre Hardware Monitor (LibreHardwareMonitor.exe);;Applications (*.exe)"));
-        if(path.isEmpty())
-        {
-            launch_lhm_with_app_checkbox->blockSignals(true);
-            launch_lhm_with_app_checkbox->setChecked(false);
-            launch_lhm_with_app_checkbox->blockSignals(false);
-            return;
-        }
-        lhm_path_edit->setText(QFileInfo(path).absoluteFilePath());
-    }
-
-    if(enabled)
-    {
-        QString config_error;
-        if(!PrepareLhmForTrayAndSensors(lhm_path_edit->text(), config_error))
-        {
-            launch_lhm_with_app_checkbox->blockSignals(true);
-            launch_lhm_with_app_checkbox->setChecked(false);
-            launch_lhm_with_app_checkbox->blockSignals(false);
-            SetUiStatus(config_error);
-            return;
-        }
-    }
-
-    if(!UpdateLhmStartupRegistration(enabled))
-    {
-        launch_lhm_with_app_checkbox->blockSignals(true);
-        launch_lhm_with_app_checkbox->setChecked(!enabled);
-        launch_lhm_with_app_checkbox->blockSignals(false);
-        SetUiStatus(QStringLiteral("Windows could not change Libre Hardware Monitor startup."));
-        return;
-    }
-
-    QSettings app_settings;
-    app_settings.setValue(QStringLiteral("launchLhmWithApp"), enabled);
-    app_settings.setValue(QStringLiteral("lhmExecutablePath"), lhm_path_edit->text());
-    app_settings.sync();
-    if(enabled) LaunchLhm();
-    else SetUiStatus(QStringLiteral("Libre Hardware Monitor will no longer start with Windows."));
-}
-
-void MainWindow::BrowseLhmExecutable()
-{
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Choose Libre Hardware Monitor"),
-        lhm_path_edit->text(), QStringLiteral("Libre Hardware Monitor (LibreHardwareMonitor.exe);;Applications (*.exe)"));
-    if(path.isEmpty()) return;
-    lhm_path_edit->setText(QFileInfo(path).absoluteFilePath());
-    QSettings app_settings;
-    app_settings.setValue(QStringLiteral("lhmExecutablePath"), lhm_path_edit->text());
-    app_settings.sync();
-    if(launch_lhm_with_app_checkbox->isChecked()) OnLaunchLhmChanged(true);
-}
-
-bool MainWindow::UpdateLhmStartupRegistration(bool enabled)
-{
-    QSettings startup_settings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat);
-    if(enabled)
-    {
-        const QString command = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QFileInfo(lhm_path_edit->text()).absoluteFilePath()));
-        startup_settings.setValue(QStringLiteral("LibreHardwareMonitor"), command);
-    }
-    else
-    {
-        startup_settings.remove(QStringLiteral("LibreHardwareMonitor"));
-    }
-    startup_settings.sync();
-    return startup_settings.status() == QSettings::NoError;
-}
-
-void MainWindow::LaunchLhm()
-{
-    const QString executable = QFileInfo(lhm_path_edit->text()).absoluteFilePath();
-    if(!QFileInfo(executable).isFile())
-    {
-        SetUiStatus(QStringLiteral("Choose LibreHardwareMonitor.exe in the Display tab to launch it."));
-        return;
-    }
-
-    DWORD existing_process_id = 0;
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if(snapshot != INVALID_HANDLE_VALUE)
-    {
-        PROCESSENTRY32W entry{};
-        entry.dwSize = sizeof(entry);
-        if(Process32FirstW(snapshot, &entry))
-        {
-            do
-            {
-                if(QString::fromWCharArray(entry.szExeFile).compare(QStringLiteral("LibreHardwareMonitor.exe"), Qt::CaseInsensitive) == 0)
-                {
-                    existing_process_id = entry.th32ProcessID;
-                    break;
-                }
-            } while(Process32NextW(snapshot, &entry));
-        }
-        CloseHandle(snapshot);
-    }
-    if(existing_process_id != 0)
-    {
-        MainWindowSearch search{existing_process_id, nullptr};
-        EnumWindows(FindProcessMainWindow, reinterpret_cast<LPARAM>(&search));
-        if(search.window) PostMessageW(search.window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        SetUiStatus(QStringLiteral("Libre Hardware Monitor was already open; minimize was requested. If it stays on the taskbar, close it once so Wonder Vision can relaunch it with tray settings."));
-        return;
-    }
-
-    QString config_error;
-    if(!PrepareLhmForTrayAndSensors(executable, config_error))
-    {
-        SetUiStatus(config_error);
-        return;
-    }
-
-    const QString working_directory = QFileInfo(executable).absolutePath();
-    SHELLEXECUTEINFOW launch{};
-    launch.cbSize = sizeof(launch);
-    launch.fMask = SEE_MASK_NOCLOSEPROCESS;
-    launch.lpFile = reinterpret_cast<LPCWSTR>(executable.utf16());
-    launch.lpDirectory = reinterpret_cast<LPCWSTR>(working_directory.utf16());
-    launch.nShow = SW_SHOWNORMAL;
-    if(!ShellExecuteExW(&launch))
-    {
-        SetUiStatus(QStringLiteral("Could not launch Libre Hardware Monitor (Windows error %1).")
-            .arg(static_cast<unsigned int>(GetLastError())));
-        return;
-    }
-    if(launch.hProcess) CloseHandle(launch.hProcess);
-    SetUiStatus(QStringLiteral("Libre Hardware Monitor launched in the system tray with its sensor web server enabled."));
-}
-
 void MainWindow::RetryStartupScreen()
 {
     if(!startup_screen_pending)
@@ -1053,110 +876,75 @@ void MainWindow::StopScreen()
     stop_button->setEnabled(false);
 }
 
-void MainWindow::RefreshSensorCatalog()
+void MainWindow::RefreshDiagnostics()
 {
-    refresh_sensors_requested = true;
-    sensor_status->setText(QStringLiteral("Refreshing sensor list..."));
-}
-
-void MainWindow::OnSensorSelectionChanged()
-{
-    if(sender() == cpu_temp_combo) pending_cpu_temp_id.clear();
-    else if(sender() == cpu_load_combo) pending_cpu_load_id.clear();
-    else if(sender() == gpu_temp_combo) pending_gpu_temp_id.clear();
-    else if(sender() == gpu_load_combo) pending_gpu_load_id.clear();
-    std::lock_guard<std::mutex> lock(sensor_mutex);
-    sensor_bindings.cpu_temp_sensor_id = cpu_temp_combo->currentData().toString().toStdString();
-    sensor_bindings.cpu_load_sensor_id = cpu_load_combo->currentData().toString().toStdString();
-    sensor_bindings.gpu_temp_sensor_id = gpu_temp_combo->currentData().toString().toStdString();
-    sensor_bindings.gpu_load_sensor_id = gpu_load_combo->currentData().toString().toStdString();
-    output_dirty = true;
+    refresh_diagnostics_requested = true;
+    sensor_condition.notify_one();
+    sensor_status->setText(QStringLiteral("Refreshing built-in diagnostics..."));
 }
 
 void MainWindow::SensorLoop()
 {
-    ThermalrightLhmReader reader_instance;
-    bool catalog_loaded = false;
-    int retry_wait = 0;
+    BuiltInDiagnosticsReader reader_instance;
     while(!sensor_stop)
     {
-        const bool refresh_requested = refresh_sensors_requested.exchange(false);
-        if(refresh_requested || (!catalog_loaded && retry_wait <= 0))
+        refresh_diagnostics_requested.exchange(false);
+        ThermalrightSystemMetrics current;
+        reader_instance.TryRead(current);
         {
-            ThermalrightLhmSensorCatalog catalog;
-            const bool ok = reader_instance.FetchSensorCatalog(catalog);
-            {
-                std::lock_guard<std::mutex> lock(sensor_mutex);
-                if(ok) sensor_catalog = std::move(catalog);
-                sensor_catalog_ok = ok;
-            }
-            sensor_catalog_updated = true;
-            catalog_loaded = ok;
-            retry_wait = ok ? 0 : 50;
+            std::lock_guard<std::mutex> lock(sensor_mutex);
+            metrics = current;
         }
-
-        if(catalog_loaded)
+        diagnostics_updated = true;
+        std::unique_lock<std::mutex> wait_lock(sensor_wait_mutex);
+        sensor_condition.wait_for(wait_lock, std::chrono::seconds(1), [this]()
         {
-            ThermalrightLhmSensorBindings bindings;
-            {
-                std::lock_guard<std::mutex> lock(sensor_mutex);
-                bindings = sensor_bindings;
-            }
-            ThermalrightSystemMetrics current;
-            reader_instance.TryRead(bindings, current);
-            {
-                std::lock_guard<std::mutex> lock(sensor_mutex);
-                metrics = current;
-            }
-        }
-
-        for(int i = 0; i < 10 && !sensor_stop; ++i)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-        if(retry_wait > 0) retry_wait -= 1;
+            return sensor_stop.load() || refresh_diagnostics_requested.load();
+        });
     }
-    reader_instance.Shutdown();
 }
 
-void MainWindow::PopulateSensorCombo(QComboBox* combo, const std::vector<ThermalrightLhmSensorOption>& sensors, QString& preferred_id)
+void MainWindow::ApplyDiagnostics()
 {
-    const QString previous = combo->currentData().toString();
-    combo->blockSignals(true);
-    combo->clear();
-    for(const auto& sensor : sensors)
-    {
-        combo->addItem(QString::fromStdString(sensor.label), QString::fromStdString(sensor.sensor_id));
-    }
-    int index = preferred_id.isEmpty() ? -1 : combo->findData(preferred_id);
-    if(index >= 0) preferred_id.clear();
-    if(index < 0) index = previous.isEmpty() ? -1 : combo->findData(previous);
-    if(index < 0 && combo->count() > 0) index = 0;
-    if(index >= 0) combo->setCurrentIndex(index);
-    combo->blockSignals(false);
-}
-
-void MainWindow::ApplySensorCatalog()
-{
-    if(!sensor_catalog_updated.exchange(false)) return;
-    ThermalrightLhmSensorCatalog catalog;
-    bool ok = false;
+    if(!diagnostics_updated.exchange(false)) return;
+    ThermalrightSystemMetrics current;
     {
         std::lock_guard<std::mutex> lock(sensor_mutex);
-        catalog = sensor_catalog;
-        ok = sensor_catalog_ok;
+        current = metrics;
     }
-    if(!ok)
+
+    cpu_temp_value->setText(Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral(" C")));
+    cpu_load_value->setText(Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%")));
+    gpu_temp_value->setText(Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral(" C")));
+    gpu_load_value->setText(Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%")));
+    ram_usage_value->setText(MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid));
+    gpu_memory_value->setText(MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid));
+
+    QStringList available;
+    if(current.cpu_temp_valid) available << QStringLiteral("CPU temperature");
+    if(current.cpu_load_valid) available << QStringLiteral("CPU usage");
+    if(current.gpu_temp_valid) available << QStringLiteral("GPU temperature");
+    if(current.gpu_load_valid) available << QStringLiteral("GPU load");
+    if(current.ram_valid) available << QStringLiteral("system memory");
+    if(current.gpu_memory_valid) available << QStringLiteral("GPU memory");
+    QStringList notes;
+    if(!current.cpu_temp_valid)
     {
-        sensor_status->setText(QStringLiteral("LHM not found. Run Libre Hardware Monitor and enable its Remote Web Server on port 8085."));
-        return;
+        notes << QStringLiteral("CPU temperature is not exposed by this PC's firmware to Windows.");
     }
-    PopulateSensorCombo(cpu_temp_combo, catalog.cpu_temp_sensors, pending_cpu_temp_id);
-    PopulateSensorCombo(cpu_load_combo, catalog.cpu_load_sensors, pending_cpu_load_id);
-    PopulateSensorCombo(gpu_temp_combo, catalog.gpu_temp_sensors, pending_gpu_temp_id);
-    PopulateSensorCombo(gpu_load_combo, catalog.gpu_load_sensors, pending_gpu_load_id);
-    OnSensorSelectionChanged();
-    sensor_status->setText(QStringLiteral("Live LHM sensors connected."));
+    if(!current.gpu_temp_valid && !current.gpu_load_valid)
+    {
+        notes << QStringLiteral("GPU telemetry is unavailable from the graphics driver and Windows counters.");
+    }
+    else if(!current.gpu_temp_valid)
+    {
+        notes << QStringLiteral("GPU temperature may not be exposed by this graphics adapter.");
+    }
+    QString status = available.isEmpty()
+        ? QStringLiteral("Waiting for Windows and graphics-driver readings.")
+        : QStringLiteral("Reading: %1.").arg(available.join(QStringLiteral("  ·  ")));
+    if(!notes.isEmpty()) status += QStringLiteral("\n%1").arg(notes.join(QLatin1Char('\n')));
+    sensor_status->setText(status);
 }
 
 QString MainWindow::OverlayText() const
@@ -1169,29 +957,47 @@ QString MainWindow::OverlayText() const
     QString custom_text = custom_text_edit->toPlainText();
     if(!custom_text.trimmed().isEmpty())
     {
-        custom_text.replace(QStringLiteral("{cpu_temp}"), Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral("")));
-        custom_text.replace(QStringLiteral("{cpu_load}"), Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("")));
-        custom_text.replace(QStringLiteral("{gpu_temp}"), Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral("")));
-        custom_text.replace(QStringLiteral("{gpu_load}"), Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("")));
-        custom_text.replace(QStringLiteral("{clock}"), QDateTime::currentDateTime().toString(QStringLiteral("ddd  MMM d   hh:mm:ss")));
-        return custom_text;
+        QStringList output_lines;
+        const QStringList input_lines = custom_text.split(QLatin1Char('\n'));
+        for(QString line : input_lines)
+        {
+            const bool has_cpu_temp = line.contains(QStringLiteral("{cpu_temp}"));
+            const bool has_cpu_load = line.contains(QStringLiteral("{cpu_load}"));
+            const bool has_gpu_temp = line.contains(QStringLiteral("{gpu_temp}"));
+            const bool has_gpu_load = line.contains(QStringLiteral("{gpu_load}"));
+            const bool has_ram = line.contains(QStringLiteral("{ram_usage}"));
+            const bool has_gpu_memory = line.contains(QStringLiteral("{gpu_memory}"));
+            const bool has_clock = line.contains(QStringLiteral("{clock}"));
+            const bool has_diagnostic = has_cpu_temp || has_cpu_load || has_gpu_temp || has_gpu_load || has_ram || has_gpu_memory || has_clock;
+            const bool has_enabled_diagnostic = (has_cpu_temp && show_cpu_temp->isChecked())
+                || (has_cpu_load && show_cpu_load->isChecked())
+                || (has_gpu_temp && show_gpu_temp->isChecked())
+                || (has_gpu_load && show_gpu_load->isChecked())
+                || (has_ram && show_ram->isChecked())
+                || (has_gpu_memory && show_gpu_memory->isChecked())
+                || (has_clock && show_clock->isChecked());
+            if(has_diagnostic && !has_enabled_diagnostic) continue;
+
+            line.replace(QStringLiteral("{cpu_temp}"), show_cpu_temp->isChecked() ? Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral("")) : QString());
+            line.replace(QStringLiteral("{cpu_load}"), show_cpu_load->isChecked() ? Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("")) : QString());
+            line.replace(QStringLiteral("{gpu_temp}"), show_gpu_temp->isChecked() ? Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral("")) : QString());
+            line.replace(QStringLiteral("{gpu_load}"), show_gpu_load->isChecked() ? Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("")) : QString());
+            line.replace(QStringLiteral("{ram_usage}"), show_ram->isChecked() ? MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid) : QString());
+            line.replace(QStringLiteral("{gpu_memory}"), show_gpu_memory->isChecked() ? MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid) : QString());
+            line.replace(QStringLiteral("{clock}"), show_clock->isChecked()
+                ? QDateTime::currentDateTime().toString(QStringLiteral("ddd  MMM d   hh:mm:ss")) : QString());
+            output_lines << line;
+        }
+        return output_lines.join(QLatin1Char('\n'));
     }
 
     QStringList lines;
-    if(show_cpu_temp->isChecked() || show_cpu_load->isChecked())
-    {
-        QStringList values;
-        if(show_cpu_temp->isChecked()) values << Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral("°C"));
-        if(show_cpu_load->isChecked()) values << Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%"));
-        lines << QStringLiteral("CPU   %1").arg(values.join(QStringLiteral("   ")));
-    }
-    if(show_gpu_temp->isChecked() || show_gpu_load->isChecked())
-    {
-        QStringList values;
-        if(show_gpu_temp->isChecked()) values << Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral("°C"));
-        if(show_gpu_load->isChecked()) values << Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%"));
-        lines << QStringLiteral("GPU   %1").arg(values.join(QStringLiteral("   ")));
-    }
+    if(show_cpu_temp->isChecked()) lines << QStringLiteral("CPU TEMP  %1").arg(Metric(current.cpu_temp_c, current.cpu_temp_valid, QStringLiteral(" C")));
+    if(show_cpu_load->isChecked()) lines << QStringLiteral("CPU USAGE  %1").arg(Metric(current.cpu_load_pct, current.cpu_load_valid, QStringLiteral("%")));
+    if(show_gpu_temp->isChecked()) lines << QStringLiteral("GPU TEMP  %1").arg(Metric(current.gpu_temp_c, current.gpu_temp_valid, QStringLiteral(" C")));
+    if(show_gpu_load->isChecked()) lines << QStringLiteral("GPU USAGE  %1").arg(Metric(current.gpu_load_pct, current.gpu_load_valid, QStringLiteral("%")));
+    if(show_ram->isChecked()) lines << QStringLiteral("RAM  %1").arg(MemoryMetric(current.ram_used_bytes, current.ram_total_bytes, current.ram_valid));
+    if(show_gpu_memory->isChecked()) lines << QStringLiteral("GPU MEM  %1").arg(MemoryMetric(current.gpu_memory_used_bytes, current.gpu_memory_total_bytes, current.gpu_memory_valid));
     if(show_clock->isChecked())
     {
         lines << QDateTime::currentDateTime().toString(QStringLiteral("ddd  MMM d   hh:mm:ss"));
@@ -1210,7 +1016,8 @@ QImage MainWindow::ComposeFrame()
         {
             const Qt::AspectRatioMode mode = fit_combo->currentIndex() == 0
                 ? Qt::KeepAspectRatio : Qt::KeepAspectRatioByExpanding;
-            const QImage scaled = media_frame.scaled(size, mode, Qt::SmoothTransformation);
+            const Qt::TransformationMode quality = animated ? Qt::FastTransformation : Qt::SmoothTransformation;
+            const QImage scaled = media_frame.scaled(size, mode, quality);
             if(fit_combo->currentIndex() == 0)
             {
                 QPainter painter(&base);
@@ -1289,12 +1096,13 @@ QImage MainWindow::ComposeFrame()
             painter.drawText(text_rect, text_flags, text);
         }
     }
+    if(rotate_180_checkbox->isChecked()) canvas = canvas.transformed(QTransform().rotate(180), Qt::FastTransformation);
     return canvas;
 }
 
 void MainWindow::Tick()
 {
-    ApplySensorCatalog();
+    ApplyDiagnostics();
     if(media_frame.isNull()) return;
     const QString overlay_text = OverlayText();
     const bool content_changed = output_dirty || media_scale_dirty || overlay_text != last_overlay_text;
@@ -1306,16 +1114,22 @@ void MainWindow::Tick()
         device.SetFrame(composed_frame);
     }
     // Fit the 20:9 panel inside the preview bounds without distortion.
-    if(!composed_frame.isNull())
+    const QSize current_preview_size = preview_image->size();
+    if(!composed_frame.isNull() && (content_changed || current_preview_size != last_preview_size))
     {
         preview_image->setPixmap(QPixmap::fromImage(composed_frame).scaled(preview_image->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+        last_preview_size = current_preview_size;
     }
     const QString status = device.Status();
-    device_status->setText(status);
+    if(status != last_device_status)
+    {
+        device_status->setText(status);
+        last_device_status = status;
+    }
     const bool running = status.startsWith(QStringLiteral("Connecting"), Qt::CaseInsensitive)
                       || status.startsWith(QStringLiteral("Connected"), Qt::CaseInsensitive);
-    start_button->setEnabled(!running);
-    stop_button->setEnabled(running);
+    if(start_button->isEnabled() == running) start_button->setEnabled(!running);
+    if(stop_button->isEnabled() != running) stop_button->setEnabled(running);
 }
 
 void MainWindow::SetUiStatus(const QString& text)
